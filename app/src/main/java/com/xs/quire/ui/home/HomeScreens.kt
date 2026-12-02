@@ -28,7 +28,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -135,7 +135,7 @@ fun HomeScreen(
                 item { SectionHeader("Library") }
                 item {
                     Group {
-                        GroupRow("All Documents", icon = Icons.Outlined.LibraryBooks, trailing = docs.count { it.location != "templates" }.toString()) { onOpenFolder(Places.ALL) }
+                        GroupRow("All Documents", icon = Icons.AutoMirrored.Outlined.LibraryBooks, trailing = docs.count { it.location != "templates" }.toString()) { onOpenFolder(Places.ALL) }
                         GroupRow("Unsorted", icon = Icons.Outlined.Inbox, trailing = docs.count { it.location == "unsorted" }.toString()) { onOpenFolder(Places.UNSORTED) }
                         GroupRow("Daily Notes", icon = Icons.Outlined.CalendarMonth, trailing = docs.count { it.location == "daily_notes" }.toString()) { onOpenFolder(Places.DAILY) }
                         val t = docs.count { it.location == "templates" }

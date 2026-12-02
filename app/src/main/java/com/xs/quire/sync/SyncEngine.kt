@@ -96,6 +96,7 @@ class SyncEngine(private val repo: Repository) {
         if (ops.isEmpty() || ops.any { it.failedReason != null }) return
 
         val isNew = ops.first().kind == "createDoc"
+        var serverIds: Set<String>? = null
         if (!isNew) {
             // Rule 4: has Craft's copy changed since we downloaded it?
             val remote = remoteMeta(api, doc)
@@ -114,13 +115,14 @@ class SyncEngine(private val repo: Repository) {
             }
             // Rule 3: keep Craft's current version before we write anything.
             repo.saveBackup(docId, server, "before-sync")
+            serverIds = mutableSetOf<String>().also { ids -> server.walk { n, _ -> ids += n.id } }
         }
 
         var progressed = false
         while (true) {
             val op = dao.ops(docId).firstOrNull() ?: break
             try {
-                docId = applyOp(api, docId, op)
+                docId = applyOp(api, docId, op, serverIds)
                 dao.deleteOp(op.seq)
                 progressed = true
             } catch (e: ApiException) {
@@ -156,7 +158,8 @@ class SyncEngine(private val repo: Repository) {
     }
 
     /** Sends one queued edit. Returns the document id (which changes when a new doc is created). */
-    private suspend fun applyOp(api: CraftApi, docId: String, op: OpEntity): String {
+    private suspend fun applyOp(api: CraftApi, docId: String, op: OpEntity, serverIds: Set<String>?): String {
+        val goneInCraft = serverIds != null && !op.target.startsWith(Node.TEMP_PREFIX) && op.target !in serverIds
         val payload = QuireJson.parseToJsonElement(op.payload).jsonObject
         when (op.kind) {
             "createDoc" -> {
@@ -169,6 +172,13 @@ class SyncEngine(private val repo: Repository) {
             "update" -> {
                 val tree = repo.loadTree(docId) ?: return docId
                 val node = tree.find(op.target) ?: return docId // deleted locally since; delete op handles it
+                if (goneInCraft) {
+                    // The block was deleted in Craft (user chose to keep their edits): re-create it
+                    // instead of losing the text.
+                    val ids = insertWithFallback(api, tree, node, insertFields(node), repo.positionFor(tree, node))
+                    ids.firstOrNull()?.let { repo.treeLock.withLock { repo.replaceId(docId, op.target, it) } }
+                    return docId
+                }
                 val keys = (payload["keys"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.toSet()
                     ?: setOf("markdown")
                 val full = fieldsFor(node, keys + "markdown")
@@ -206,6 +216,7 @@ class SyncEngine(private val repo: Repository) {
                 file.delete()
             }
             "delete" -> {
+                if (goneInCraft) return docId
                 try {
                     api.deleteBlocks(listOf(op.target))
                 } catch (e: ApiException) {

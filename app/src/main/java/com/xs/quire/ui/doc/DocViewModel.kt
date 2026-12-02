@@ -116,6 +116,19 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         version++
     }
 
+    /** Page ids from the document root down to [pageId], for the back button. */
+    fun pagePath(pageId: String): List<String> {
+        val r = root ?: return listOf(pageId)
+        val path = mutableListOf<String>()
+        var cur: Node? = r.find(pageId) ?: return listOf(r.id)
+        while (cur != null) {
+            if (cur.isPage) path.add(0, cur.id)
+            cur = r.parentOf(cur.id)
+        }
+        if (path.firstOrNull() != r.id) path.add(0, r.id)
+        return path
+    }
+
     fun page(pageId: String?): Node? {
         val r = root ?: return null
         if (pageId == null || pageId == r.id) return r
@@ -194,14 +207,20 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
 
     fun focusedNode(): Node? = focusedId?.let { root?.find(it) }
 
-    fun onFieldChange(v: TextFieldValue) {
+    fun onFieldChange(input: TextFieldValue) {
         val n = focusedNode() ?: return
-        val text = v.text
-        if (!text.startsWith(ZWSP)) {
-            // The zero-width marker was deleted: backspace at the very start of the block.
-            backspaceAtStart(n, text.replace(ZWSP, ""))
-            return
+        var v = input
+        if (!v.text.startsWith(ZWSP)) {
+            if (v.text == field.text.removePrefix(ZWSP)) {
+                // Only the zero-width marker was deleted: backspace at the very start of the block.
+                backspaceAtStart(n, v.text.replace(ZWSP, ""))
+                return
+            }
+            // Text was typed in front of the marker; put the marker back at the start.
+            val clean = v.text.replace(ZWSP, "")
+            v = TextFieldValue(ZWSP + clean, TextRange(v.selection.start + 1, v.selection.end + 1))
         }
+        val text = v.text
         val body = text.substring(1).replace(ZWSP, "")
         val nl = body.indexOf('\n')
         if (nl >= 0 && n.type == "text") {

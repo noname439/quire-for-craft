@@ -49,7 +49,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -127,6 +127,12 @@ fun DocumentScreen(
                 else "", color = Q.c.secondary, modifier = Modifier.padding(24.dp))
         }
         return
+    }
+    // Opening a sub-page from search: rebuild the path so Back goes to its parent page.
+    LaunchedEffect(root.id, startPageId) {
+        if (startPageId != null && stack.size == 1 && stack[0] == startPageId && startPageId != root.id) {
+            stack = vm.pagePath(startPageId)
+        }
     }
     val pageId = stack.last()
     val page = vm.page(pageId) ?: root
@@ -424,7 +430,7 @@ private fun EditorBar(
                 BarButton(Icons.Outlined.BorderColor, "Highlight") { onWrap("==", "==") }
                 BarButton(Icons.Filled.Code, "Code") { onWrap("`", "`") }
                 BarButton(Icons.Outlined.Image, "Image", onImage)
-                BarButton(Icons.Outlined.NoteAdd, "Sub-page", onSubPage)
+                BarButton(Icons.AutoMirrored.Outlined.NoteAdd, "Sub-page", onSubPage)
             }
             BarButton(Icons.Filled.KeyboardHide, "Done", onDone)
         }
