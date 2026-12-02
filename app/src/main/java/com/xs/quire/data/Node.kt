@@ -168,7 +168,7 @@ object CraftMd {
         when (n.listStyle) {
             "task" -> sb.append(if (n.taskDone) "- [x] " else "- [ ] ")
             "bullet" -> sb.append("- ")
-            "numbered" -> sb.append("1. ")
+            "numbered" -> sb.append(Regex("(\\d+)\\. ").find(parse(n).prefix)?.value ?: "1. ")
         }
         headingLevel(n.textStyle)?.let { sb.append("#".repeat(it)).append(' ') }
         if (n.textStyle == "caption") sb.append("<caption>").append(body).append("</caption>") else sb.append(body)
