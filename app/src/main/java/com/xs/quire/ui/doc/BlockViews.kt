@@ -1,0 +1,375 @@
+package com.xs.quire.ui.doc
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.xs.quire.data.CraftMd
+import com.xs.quire.data.Node
+import com.xs.quire.ui.theme.Q
+import com.xs.quire.ui.theme.QColors
+import com.xs.quire.ui.theme.craftColor
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+/** Text size and weight for Craft's text styles. */
+@Composable
+fun styleFor(n: Node): TextStyle {
+    val c = Q.c
+    val family = Q.body
+    val base = TextStyle(fontFamily = family, color = c.text, fontSize = 17.sp, lineHeight = 25.sp)
+    val st = when (n.textStyle) {
+        "h1" -> base.copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+        "h2" -> base.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+        "h3" -> base.copy(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
+        "h4" -> base.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        "caption" -> base.copy(fontSize = 13.sp, lineHeight = 18.sp, color = c.secondary)
+        else -> base
+    }
+    val custom = craftColor(if (c.dark) n.colorDark ?: n.color else n.color)
+    var s = if (custom != null && n.textStyle != "caption") st.copy(color = custom) else st
+    if (n.listStyle == "task" && n.taskDone) s = s.copy(color = c.secondary, textDecoration = TextDecoration.LineThrough)
+    if (n.isQuote) s = s.copy(fontSize = s.fontSize * 1.05f)
+    return s
+}
+
+/**
+ * One block in a page. [number] is the label for numbered lists. [editing] means this is the
+ * block with the keyboard.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun BlockRow(
+    n: Node,
+    number: Int,
+    editing: Boolean,
+    vm: DocViewModel?,
+    highlight: Boolean,
+    onOpenPage: (Node) -> Unit,
+    onImage: (String) -> Unit,
+    onLongPress: (Node) -> Unit,
+    onBlockLink: (String) -> Unit,
+) {
+    val c = Q.c
+    val topGap = when (n.textStyle) { "h1" -> 18.dp; "h2" -> 14.dp; "h3" -> 10.dp; "h4" -> 6.dp; else -> 1.dp }
+    val bg = when {
+        highlight -> c.accentSoft
+        else -> Color.Transparent
+    }
+    Box(
+        Modifier.fillMaxWidth().padding(top = topGap).clip(RoundedCornerShape(6.dp)).background(bg)
+            .padding(start = (n.indent * 26).dp)
+    ) {
+        val inner: @Composable () -> Unit = {
+            when (n.type) {
+                "text" -> TextBlock(n, number, editing, vm, onLongPress, onBlockLink)
+                "page" -> if (n.isCard) CardBlock(n, onOpenPage, onLongPress) else PageBlock(n, number, vm, onOpenPage, onLongPress)
+                "image" -> ImageBlock(n, vm, onImage, onLongPress)
+                "code" -> CodeBlock(n, onLongPress)
+                "line" -> HorizontalDivider(Modifier.padding(vertical = 12.dp).combinedClickable(onClick = {}, onLongClick = { onLongPress(n) }),
+                    color = c.separator, thickness = if (n.str("lineStyle") == "strong") 2.dp else 1.dp)
+                "table" -> TableBlock(n)
+                "richUrl" -> LinkCard(n, onLongPress)
+                "file" -> FileRow(n, onLongPress)
+                else -> Unsupported(n, onLongPress)
+            }
+        }
+        when {
+            n.isCallout -> Box(
+                Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp))
+                    .background(calloutColor(n, c)).padding(horizontal = 14.dp, vertical = 10.dp)
+            ) { QuoteWrap(n, inner) }
+            else -> QuoteWrap(n, inner)
+        }
+    }
+}
+
+@Composable
+private fun QuoteWrap(n: Node, inner: @Composable () -> Unit) {
+    if (!n.isQuote) { inner(); return }
+    Row(Modifier.height(IntrinsicSize.Min)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 3.dp).clip(RoundedCornerShape(2.dp))
+            .background(craftColor(n.color) ?: Q.c.accent))
+        Spacer(Modifier.width(12.dp))
+        Box(Modifier.weight(1f)) { inner() }
+    }
+}
+
+private fun calloutColor(n: Node, c: QColors): Color {
+    val tint = craftColor(if (c.dark) n.colorDark ?: n.color else n.color) ?: return c.callout
+    return tint.copy(alpha = if (c.dark) 0.18f else 0.09f)
+}
+
+@Composable
+private fun ListMarker(n: Node, number: Int, vm: DocViewModel?, style: TextStyle) {
+    val c = Q.c
+    val lineH = with(androidx.compose.ui.platform.LocalDensity.current) { style.lineHeight.toDp() }
+    Box(Modifier.width(26.dp).height(lineH), contentAlignment = Alignment.CenterStart) {
+        when (n.listStyle) {
+            "bullet" -> Box(Modifier.padding(start = 6.dp).size(6.dp).clip(CircleShape).background(style.color.takeIf { it != Color.Unspecified } ?: c.text))
+            "numbered" -> Text("$number.", style = style.copy(fontWeight = FontWeight.Medium), maxLines = 1)
+            "task" -> {
+                val done = n.taskDone
+                Box(
+                    Modifier.size(20.dp).clip(RoundedCornerShape(6.dp))
+                        .background(if (done) c.accent else Color.Transparent)
+                        .border(1.5.dp, if (done) c.accent else c.tertiary, RoundedCornerShape(6.dp))
+                        .clickable(enabled = vm != null) { vm?.toggleTask(n) },
+                    contentAlignment = Alignment.Center,
+                ) { if (done) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp)) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TextBlock(
+    n: Node, number: Int, editing: Boolean, vm: DocViewModel?,
+    onLongPress: (Node) -> Unit, onBlockLink: (String) -> Unit,
+) {
+    val c = Q.c
+    val style = styleFor(n)
+    val renderer = remember(c) { InlineRenderer(c, onBlockLink) }
+    Row(Modifier.fillMaxWidth()) {
+        if (n.listStyle != null) ListMarker(n, number, vm, style)
+        if (editing && vm != null) {
+            val fr = remember { FocusRequester() }
+            BasicTextField(
+                value = vm.field,
+                onValueChange = vm::onFieldChange,
+                textStyle = style,
+                cursorBrush = SolidColor(c.accent),
+                visualTransformation = remember(renderer) { MarkdownVisualTransformation(renderer) },
+                modifier = Modifier.weight(1f).focusRequester(fr).padding(vertical = 2.dp),
+            )
+            LaunchedEffect(n.id) { runCatching { fr.requestFocus() } }
+        } else {
+            val body = CraftMd.parse(n).body
+            val text = remember(n.markdown, c) { renderer.render(body, raw = false) }
+            Text(
+                text = if (body.isEmpty()) androidx.compose.ui.text.AnnotatedString(" ") else text,
+                style = style,
+                modifier = Modifier.weight(1f).heightIn(min = 25.dp).padding(vertical = 2.dp)
+                    .combinedClickable(
+                        interactionSource = null, indication = null,
+                        onClick = { vm?.focus(n) },
+                        onLongClick = { onLongPress(n) },
+                    ),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node) -> Unit, onLongPress: (Node) -> Unit) {
+    val c = Q.c
+    val style = styleFor(n)
+    val title = CraftMd.plain(CraftMd.parse(n).body).ifBlank { "Untitled" }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+            .combinedClickable(onClick = { onOpenPage(n) }, onLongClick = { onLongPress(n) })
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        if (n.listStyle != null) ListMarker(n, number, vm, style)
+        Icon(Icons.Outlined.Description, null, tint = c.accent, modifier = Modifier.padding(top = 3.dp, end = 6.dp).size(19.dp))
+        Text(
+            title, style = style.copy(fontWeight = FontWeight.Medium),
+            textDecoration = TextDecoration.Underline,
+            modifier = Modifier.weight(1f),
+        )
+        if (n.children.isNotEmpty()) Text("${n.children.size}", fontSize = 13.sp, color = c.tertiary, modifier = Modifier.padding(top = 4.dp, start = 6.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = c.tertiary, modifier = Modifier.padding(top = 1.dp))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CardBlock(n: Node, onOpenPage: (Node) -> Unit, onLongPress: (Node) -> Unit) {
+    val c = Q.c
+    val title = CraftMd.plain(CraftMd.parse(n).body).ifBlank { "Untitled" }
+    val preview = n.children.asSequence().map { CraftMd.plainBlock(it) }.filter { it.isNotBlank() }.take(3).joinToString("\n")
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (c.dark) c.callout else Color.White)
+            .border(1.dp, c.separator, RoundedCornerShape(14.dp))
+            .combinedClickable(onClick = { onOpenPage(n) }, onLongClick = { onLongPress(n) })
+            .padding(16.dp)
+    ) {
+        Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = c.text, fontFamily = Q.body)
+        if (preview.isNotBlank()) Text(preview, fontSize = 14.sp, color = c.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp), fontFamily = Q.body)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ImageBlock(n: Node, vm: DocViewModel?, onImage: (String) -> Unit, onLongPress: (Node) -> Unit) {
+    val local = vm?.mediaFor(n.url)
+    val model: Any? = local ?: n.url
+    AsyncImage(
+        model = model,
+        contentDescription = n.str("altText"),
+        contentScale = ContentScale.FillWidth,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp))
+            .background(Q.c.code).heightIn(min = 60.dp)
+            .combinedClickable(onClick = { n.url?.let { onImage((local?.let { "file://" + it.absolutePath }) ?: it) } },
+                onLongClick = { onLongPress(n) }),
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CodeBlock(n: Node, onLongPress: (Node) -> Unit) {
+    val c = Q.c
+    val code = n.str("rawCode") ?: n.markdown.removePrefix("```").removeSuffix("```")
+    Box(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(c.code)
+            .combinedClickable(onClick = {}, onLongClick = { onLongPress(n) })
+            .horizontalScroll(rememberScrollState()).padding(12.dp)
+    ) {
+        Text(code, fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = c.text, lineHeight = 20.sp)
+    }
+}
+
+@Composable
+private fun TableBlock(n: Node) {
+    val c = Q.c
+    val rows = (n.fields["rows"] as? JsonArray)?.map { r ->
+        (r as? JsonArray)?.map { cell -> ((cell as? JsonObject)?.get("value") as? JsonPrimitive)?.contentOrNull ?: "" } ?: emptyList()
+    } ?: emptyList()
+    if (rows.isEmpty()) { Unsupported(n) {}; return }
+    Column(
+        Modifier.padding(vertical = 6.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, c.separator, RoundedCornerShape(8.dp))
+            .horizontalScroll(rememberScrollState())
+    ) {
+        rows.forEachIndexed { ri, row ->
+            Row(Modifier.background(if (ri == 0) c.code else Color.Transparent)) {
+                row.forEach { cell ->
+                    Text(cell, fontSize = 14.sp, color = c.text, fontWeight = if (ri == 0) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.widthIn(min = 90.dp, max = 240.dp).padding(horizontal = 10.dp, vertical = 8.dp))
+                }
+            }
+            if (ri < rows.lastIndex) HorizontalDivider(color = c.separator, thickness = 0.5.dp)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.TableChart, null, tint = c.tertiary, modifier = Modifier.size(12.dp))
+        Text(" Tables are view-only here", fontSize = 11.sp, color = c.tertiary)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LinkCard(n: Node, onLongPress: (Node) -> Unit) {
+    val c = Q.c
+    val ctx = LocalContext.current
+    val url = n.url ?: ""
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(RoundedCornerShape(12.dp))
+            .border(1.dp, c.separator, RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = { openUrl(ctx, url) }, onLongClick = { onLongPress(n) })
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Link, null, tint = c.accent)
+        Column(Modifier.padding(start = 10.dp).weight(1f)) {
+            Text(n.str("title") ?: url, fontWeight = FontWeight.SemiBold, color = c.text, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            n.str("description")?.let { Text(it, color = c.secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            Text(Uri.parse(url).host ?: url, color = c.tertiary, fontSize = 12.sp, maxLines = 1)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileRow(n: Node, onLongPress: (Node) -> Unit) {
+    val c = Q.c
+    val ctx = LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(c.code)
+            .combinedClickable(onClick = { n.url?.let { openUrl(ctx, it) } }, onLongClick = { onLongPress(n) })
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.AttachFile, null, tint = c.accent)
+        Text(n.str("fileName") ?: "File", color = c.text, fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Unsupported(n: Node, onLongPress: (Node) -> Unit) {
+    val c = Q.c
+    val label = when (n.type) {
+        "collection" -> "Collection"
+        "whiteboard" -> "Whiteboard"
+        "video" -> "Video"
+        else -> n.type.replaceFirstChar { it.uppercase() }
+    }
+    Text(
+        "$label · open in Craft to view",
+        color = c.secondary, fontSize = 14.sp,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(c.code)
+            .combinedClickable(onClick = {}, onLongClick = { onLongPress(n) }).padding(12.dp),
+    )
+}
+
+fun openUrl(ctx: android.content.Context, url: String) {
+    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}

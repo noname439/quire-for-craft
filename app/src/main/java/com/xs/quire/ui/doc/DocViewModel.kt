@@ -1,0 +1,488 @@
+package com.xs.quire.ui.doc
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.xs.quire.QuireApp
+import com.xs.quire.data.CraftMd
+import com.xs.quire.data.Node
+import com.xs.quire.data.Parsed
+import com.xs.quire.data.db.DocEntity
+import com.xs.quire.sync.SyncWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.File
+
+/** Shared background scope for saving edits, so they finish even if the screen closes. */
+private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+class DocViewModel(app: Application) : AndroidViewModel(app) {
+    private val qa = app as QuireApp
+    private val repo = qa.repo
+
+    var docId: String = ""
+        private set
+
+    var root by mutableStateOf<Node?>(null)
+        private set
+    /** Bumped on every change so Compose redraws the block list. */
+    var version by mutableIntStateOf(0)
+        private set
+    var loaded by mutableStateOf(false)
+        private set
+
+    private val _doc = MutableStateFlow<DocEntity?>(null)
+    val doc: StateFlow<DocEntity?> = _doc
+
+    // ---- Editing state ----
+    var focusedId by mutableStateOf<String?>(null)
+        private set
+    var field by mutableStateOf(TextFieldValue(ZWSP))
+        private set
+    private var focusedParsed: Parsed? = null
+    /** Block to focus after the next layout, with cursor position. */
+    var pendingFocus by mutableStateOf<Pair<String, Int>?>(null)
+
+    private val dirty = linkedMapOf<String, MutableSet<String>>()
+    private var saveJob: Job? = null
+    private val ops = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    init {
+        saveScope.launch {
+            for (job in ops) runCatching { job() }
+        }
+        viewModelScope.launch {
+            repo.renames.collect { (d, old, new) ->
+                if (d == docId || old == docId) applyRename(old, new)
+            }
+        }
+    }
+
+    fun load(id: String) {
+        if (docId == id && root != null) return
+        docId = repo.docIdRenames[id] ?: id
+        viewModelScope.launch {
+            root = repo.loadTree(docId)
+            loaded = true
+            version++
+            repo.dao.markOpened(docId, System.currentTimeMillis())
+        }
+        viewModelScope.launch {
+            var lastLocal = -1L
+            repo.dao.docFlow(docId).collect { d ->
+                _doc.value = d
+                if (d != null && lastLocal >= 0 && d.localVersion != lastLocal) maybeReload()
+                if (d != null) lastLocal = d.localVersion
+            }
+        }
+    }
+
+    /** Picks up a new version written by sync, unless the user is in the middle of an edit. */
+    private suspend fun maybeReload() {
+        if (focusedId != null || dirty.isNotEmpty()) return
+        val fresh = repo.loadTree(docId) ?: return
+        root = fresh
+        version++
+    }
+
+    private fun applyRename(old: String, new: String) {
+        if (old == docId) docId = new
+        root?.walk { n, _ -> if (n.id == old) n.id = new }
+        dirty.remove(old)?.let { dirty[new] = it }
+        if (focusedId == old) focusedId = new
+        version++
+    }
+
+    fun page(pageId: String?): Node? {
+        val r = root ?: return null
+        if (pageId == null || pageId == r.id) return r
+        return r.find(repo.resolve(pageId)) ?: r.find(pageId)
+    }
+
+    // ================= Saving =================
+
+    private fun touch(n: Node, vararg keys: String) {
+        dirty.getOrPut(n.id) { mutableSetOf() }.addAll(keys)
+        version++
+        scheduleSave()
+    }
+
+    private fun scheduleSave(delayMs: Long = 600) {
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(delayMs)
+            flush()
+        }
+    }
+
+    /** Writes the tree and queues the changed blocks for Craft. Order of edits is preserved. */
+    fun flush() {
+        val r = root ?: return
+        val snapshot = r.toJson().toString()
+        val updates = dirty.mapValues { it.value.toSet() }
+        dirty.clear()
+        val d = docId
+        ops.trySend {
+            val docNow = repo.docIdRenames[d] ?: d
+            repo.treeLock.withLock {
+                val node = Node.parse(snapshot)
+                node.walk { n, _ -> n.id = repo.resolve(n.id) }
+                repo.saveTree(docNow, node)
+            }
+            for ((id, keys) in updates) repo.recordUpdate(docNow, repo.resolve(id), keys)
+            SyncWorker.schedulePush(qa)
+        }
+    }
+
+    /** Structural edits (insert, delete) are queued right away, after any pending text edits. */
+    private fun structural(job: suspend (docId: String) -> Unit) {
+        saveJob?.cancel()
+        flush()
+        val d = docId
+        ops.trySend {
+            job(repo.docIdRenames[d] ?: d)
+            SyncWorker.schedulePush(qa)
+        }
+    }
+
+    override fun onCleared() {
+        flush()
+        ops.close()
+        super.onCleared()
+    }
+
+    // ================= Focus & typing =================
+
+    fun focus(n: Node, cursor: Int? = null) {
+        if (!n.isEditableText) return
+        if (focusedId == n.id) return
+        val p = CraftMd.parse(n)
+        focusedParsed = p
+        focusedId = n.id
+        val pos = (cursor ?: p.body.length).coerceIn(0, p.body.length) + 1
+        field = TextFieldValue(ZWSP + p.body, TextRange(pos))
+    }
+
+    fun clearFocus() {
+        focusedId = null
+        focusedParsed = null
+        flush()
+    }
+
+    fun focusedNode(): Node? = focusedId?.let { root?.find(it) }
+
+    fun onFieldChange(v: TextFieldValue) {
+        val n = focusedNode() ?: return
+        val text = v.text
+        if (!text.startsWith(ZWSP)) {
+            // The zero-width marker was deleted: backspace at the very start of the block.
+            backspaceAtStart(n, text.replace(ZWSP, ""))
+            return
+        }
+        val body = text.substring(1).replace(ZWSP, "")
+        val nl = body.indexOf('\n')
+        if (nl >= 0 && n.type == "text") {
+            val sel = (v.selection.start - 1).coerceAtLeast(0)
+            split(n, body.substring(0, nl), body.substring(nl + 1), sel)
+            return
+        }
+        val clean = if (n.isPage) body.replace("\n", " ") else body
+        setBody(n, clean)
+        val sel = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1))
+        field = v.copy(text = ZWSP + clean, selection = sel)
+    }
+
+    private fun setBody(n: Node, body: String) {
+        val p = focusedParsed?.takeIf { focusedId == n.id } ?: CraftMd.parse(n)
+        val md = p.prefix + body + p.suffix
+        if (md == n.markdown) return
+        n.setStr("markdown", md)
+        focusedParsed = p.copy(body = body)
+        touch(n, "markdown")
+    }
+
+    fun setTitle(page: Node, title: String) {
+        val p = CraftMd.parse(page)
+        val md = p.prefix + title.replace("\n", " ") + p.suffix
+        if (md == page.markdown) return
+        page.setStr("markdown", md)
+        touch(page, "markdown")
+    }
+
+    /** Enter key: ends this block and starts a new one carrying the same list style, like Craft. */
+    private fun split(n: Node, before: String, after: String, cursor: Int) {
+        val parent = root?.parentOf(n.id) ?: return
+        // Enter on an empty list item ends the list instead.
+        if (before.isEmpty() && after.isEmpty() && (n.listStyle != null || n.indent > 0)) {
+            if (n.indent > 0) setIndent(n, n.indent - 1) else setList(n, null)
+            field = TextFieldValue(ZWSP, TextRange(1))
+            return
+        }
+        setBody(n, before)
+        val fresh = Node(Node.newTempId(), buildJsonObject {
+            put("type", "text")
+        })
+        n.listStyle?.let { fresh.setStr("listStyle", it) }
+        if (n.indent > 0) fresh.set("indentationLevel", JsonPrimitive(n.indent))
+        if (n.listStyle == "task") fresh.set("taskInfo", buildJsonObject { put("state", "todo") })
+        if (n.isCallout) fresh.set("decorations", JsonArray(listOf(JsonPrimitive("callout"))))
+        fresh.setStr("markdown", CraftMd.build(fresh, after))
+        val idx = parent.children.indexOfFirst { it.id == n.id }
+        parent.children.add(idx + 1, fresh)
+        insertRecorded(fresh)
+        focusedId = null
+        focus(fresh, 0)
+        version++
+    }
+
+    private fun backspaceAtStart(n: Node, rest: String) {
+        val parent = root?.parentOf(n.id) ?: run { field = TextFieldValue(ZWSP + rest, TextRange(1)); return }
+        // First remove styling, as Craft does: list -> indent -> plain.
+        if (n.listStyle != null) { setList(n, null); refocus(n, 0); return }
+        if (n.indent > 0) { setIndent(n, n.indent - 1); refocus(n, 0); return }
+        if (n.textStyle != null && n.textStyle != "body" && !n.isPage) { setTextStyle(n, null); refocus(n, 0); return }
+        if (n.isPage) { refocus(n, 0); return } // never merge away a sub-page
+        val idx = parent.children.indexOfFirst { it.id == n.id }
+        val prev = parent.children.getOrNull(idx - 1)
+        if (prev == null || prev.type != "text" || prev.children.isNotEmpty()) {
+            if (rest.isEmpty() && parent.children.size > 1) {
+                delete(n)
+                prev?.let { if (it.isEditableText) focus(it) } ?: clearFocus()
+            } else refocus(n, 0)
+            return
+        }
+        // Merge into the previous text block.
+        val prevBody = CraftMd.parse(prev).body
+        focusedId = null
+        val prevParsed = CraftMd.parse(prev)
+        prev.setStr("markdown", prevParsed.prefix + prevBody + rest + prevParsed.suffix)
+        touch(prev, "markdown")
+        delete(n)
+        focus(prev, prevBody.length)
+    }
+
+    private fun refocus(n: Node, cursor: Int) {
+        focusedId = null
+        focus(n, cursor)
+    }
+
+    // ================= Block styles =================
+
+    private fun restyle(n: Node, change: () -> Unit, vararg keys: String) {
+        val body = CraftMd.parse(n).body
+        change()
+        n.setStr("markdown", CraftMd.build(n, body))
+        if (focusedId == n.id) focusedParsed = CraftMd.parse(n)
+        touch(n, "markdown", *keys)
+    }
+
+    fun setTextStyle(n: Node, style: String?) = restyle(n, {
+        n.setStr("textStyle", style?.takeIf { it != "body" })
+    }, "textStyle")
+
+    fun setList(n: Node, list: String?) = restyle(n, {
+        n.setStr("listStyle", list)
+        if (list == "task") n.set("taskInfo", buildJsonObject { put("state", "todo") }) else n.set("taskInfo", null)
+    }, "listStyle", "taskInfo")
+
+    fun setIndent(n: Node, level: Int) = restyle(n, {
+        val l = level.coerceIn(0, 8)
+        n.set("indentationLevel", if (l == 0) null else JsonPrimitive(l))
+    }, "indentationLevel")
+
+    fun toggleDecoration(n: Node, deco: String) = restyle(n, {
+        val cur = n.decorations.toMutableList()
+        if (deco in cur) cur.remove(deco) else cur.add(deco)
+        n.set("decorations", if (cur.isEmpty()) null else JsonArray(cur.map { JsonPrimitive(it) }))
+    }, "decorations")
+
+    fun toggleTask(n: Node) = restyle(n, {
+        n.set("taskInfo", buildJsonObject { put("state", if (n.taskDone) "todo" else "done") })
+    }, "taskInfo")
+
+    /** Wraps the selection in the focused block with [open]/[close], or removes the wrap. */
+    fun wrapSelection(open: String, close: String = open) {
+        val n = focusedNode() ?: return
+        val v = field
+        val s = v.selection.min.coerceAtLeast(1)
+        val e = v.selection.max.coerceAtLeast(1)
+        val t = v.text
+        val newText: String
+        val sel: TextRange
+        if (s >= open.length + 1 && t.startsWith(open, s - open.length) && t.startsWith(close, e)) {
+            newText = t.substring(0, s - open.length) + t.substring(s, e) + t.substring(e + close.length)
+            sel = TextRange(s - open.length, e - open.length)
+        } else {
+            newText = t.substring(0, s) + open + t.substring(s, e) + close + t.substring(e)
+            sel = if (s == e) TextRange(s + open.length) else TextRange(s + open.length, e + open.length)
+        }
+        onFieldChange(TextFieldValue(newText, sel))
+        if (focusedNode() == n) field = TextFieldValue(field.text, sel)
+    }
+
+    // ================= Inserting & deleting =================
+
+    private fun insertRecorded(n: Node) {
+        val r = root ?: return
+        val pos = repo.positionFor(r, n)
+        val id = n.id
+        structural { d ->
+            repo.recordInsert(d, id, resolvePos(pos))
+        }
+    }
+
+    private fun resolvePos(p: JsonObject): JsonObject = JsonObject(p.mapValues { (k, v) ->
+        if ((k == "siblingId" || k == "pageId") && v is JsonPrimitive) JsonPrimitive(repo.resolve(v.content)) else v
+    })
+
+    /** Adds an empty body block at the end of [page] (tap below the last block). */
+    fun appendBlock(page: Node) {
+        val last = page.children.lastOrNull()
+        if (last != null && last.type == "text" && CraftMd.parse(last).body.isEmpty() && last.listStyle == null) {
+            focus(last); return
+        }
+        val n = Node(Node.newTempId(), buildJsonObject { put("type", "text"); put("markdown", "") })
+        page.children.add(n)
+        insertRecorded(n)
+        focus(n, 0)
+        version++
+    }
+
+    /** New sub-page right after [after] (or at the end of [page]). Returns its id. */
+    fun insertSubPage(page: Node, after: Node?): String {
+        val n = Node(Node.newTempId(), buildJsonObject {
+            put("type", "page"); put("textStyle", "page"); put("markdown", "Untitled")
+        })
+        after?.let { a ->
+            if (a.indent > 0) {
+                n.set("indentationLevel", JsonPrimitive(a.indent))
+                n.setStr("markdown", CraftMd.build(n, "Untitled"))
+            }
+        }
+        val parent = after?.let { root?.parentOf(it.id) } ?: page
+        val idx = after?.let { a -> parent.children.indexOfFirst { it.id == a.id } } ?: (parent.children.size - 1)
+        parent.children.add(idx + 1, n)
+        insertRecorded(n)
+        // Give the new page an empty line to type into.
+        val body = Node(Node.newTempId(), buildJsonObject { put("type", "text"); put("markdown", "") })
+        n.children.add(body)
+        insertRecorded(body)
+        clearFocus()
+        version++
+        return n.id
+    }
+
+    fun insertImage(page: Node, after: Node?, uri: Uri) {
+        val ctx = getApplication<Application>()
+        val tempId = Node.newTempId()
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) { compressImage(ctx, uri, File(repo.pendingDir, "$tempId.jpg")) } ?: return@launch
+            val n = Node(tempId, buildJsonObject {
+                put("type", "image"); put("url", "file://" + file.absolutePath); put("markdown", "![Image](file://${file.absolutePath})")
+            })
+            val parent = after?.let { root?.parentOf(it.id) } ?: page
+            val idx = after?.let { a -> parent.children.indexOfFirst { it.id == a.id } } ?: (parent.children.size - 1)
+            parent.children.add(idx + 1, n)
+            val r = root ?: return@launch
+            val pos = repo.positionFor(r, n)
+            version++
+            structural { d -> repo.recordUpload(d, tempId, resolvePos(pos), file, "image/jpeg") }
+        }
+    }
+
+    /** Ids of [n] and everything inside it. */
+    fun subtree(n: Node): Set<String> {
+        val s = mutableSetOf<String>()
+        n.walk { x, _ -> s += x.id }
+        return s
+    }
+
+    fun delete(n: Node) {
+        val parent = root?.parentOf(n.id) ?: return
+        val ids = subtree(n)
+        parent.children.removeAll { it.id == n.id }
+        ids.forEach { dirty.remove(it) }
+        if (focusedId in ids) { focusedId = null; focusedParsed = null }
+        val top = n.id
+        structural { d -> repo.recordDelete(d, repo.resolve(top), ids.map { repo.resolve(it) }.toSet()) }
+        version++
+    }
+
+    fun indentFocused(delta: Int) {
+        val n = focusedNode() ?: return
+        setIndent(n, n.indent + delta)
+    }
+
+    // ================= Conflict actions =================
+
+    fun keepMine() = viewModelScope.launch { qa.sync.keepMine(docId); SyncWorker.schedulePush(qa) }
+    fun useCraft() = viewModelScope.launch {
+        qa.sync.useCraft(docId)
+        root = repo.loadTree(docId); version++
+    }
+    fun retryFailed() = viewModelScope.launch { qa.sync.retryFailed(docId); SyncWorker.schedulePush(qa) }
+    fun discardFailed() = viewModelScope.launch {
+        qa.sync.discardFailed(docId)
+        root = repo.loadTree(docId); version++
+    }
+
+    fun craftWebLink(): String? {
+        val space = qa.prefs.spaceId ?: return null
+        if (docId.startsWith(Node.TEMP_PREFIX)) return null
+        return "https://docs.craft.do/editor/d/$space/$docId"
+    }
+
+    fun mediaFor(url: String?): File? = repo.localImage(url)
+}
+
+/** Shrinks a photo to at most 2560 px and re-encodes it as JPEG for upload. */
+internal fun compressImage(ctx: android.content.Context, uri: Uri, out: File): File? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2560) sample *= 2
+    val bmp = ctx.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+    } ?: return null
+    val rotated = rotateIfNeeded(ctx, uri, bmp)
+    out.parentFile?.mkdirs()
+    out.outputStream().use { rotated.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+    out
+}.getOrNull()
+
+private fun rotateIfNeeded(ctx: android.content.Context, uri: Uri, bmp: Bitmap): Bitmap {
+    val deg = runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use {
+            when (androidx.exifinterface.media.ExifInterface(it).getAttributeInt(
+                androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f
+            }
+        } ?: 0f
+    }.getOrDefault(0f)
+    if (deg == 0f) return bmp
+    val m = android.graphics.Matrix().apply { postRotate(deg) }
+    return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+}
