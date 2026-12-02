@@ -117,6 +117,21 @@ class MarkdownVisualTransformation(private val r: InlineRenderer) : VisualTransf
     }
 }
 
+/** Highlights every occurrence of [term] (case-insensitive), for search. */
+fun AnnotatedString.withTerm(term: String?, color: Color): AnnotatedString {
+    val t = term?.trim()?.lowercase()
+    if (t.isNullOrEmpty()) return this
+    val lower = text.lowercase()
+    var i = lower.indexOf(t)
+    if (i < 0) return this
+    val b = AnnotatedString.Builder(this)
+    while (i >= 0) {
+        b.addStyle(SpanStyle(background = color), i, i + t.length)
+        i = lower.indexOf(t, i + t.length)
+    }
+    return b.toAnnotatedString()
+}
+
 /** Zero-width marker kept at the start of the field being edited, to notice backspace at the start. */
 const val ZWSP = "​"
 

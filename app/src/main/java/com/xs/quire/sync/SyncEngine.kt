@@ -327,6 +327,7 @@ class SyncEngine(private val repo: Repository) {
                 // An edit may have started while we were downloading; never overwrite it.
                 if (dao.ops(d.id).isEmpty()) {
                     repo.saveTree(d.id, tree) { it.copy(baseModifiedAt = d.serverModifiedAt, hasLocalEdits = false, syncError = null) }
+                    repo.externalUpdates.tryEmit(d.id)
                 }
             }
             cacheImages(api, tree)

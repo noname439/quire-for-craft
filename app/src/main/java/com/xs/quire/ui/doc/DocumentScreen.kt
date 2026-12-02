@@ -36,6 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
@@ -106,6 +112,7 @@ fun DocumentScreen(
     backLabel: String?,
     onBack: (() -> Unit)?,
     onShowBackups: (String) -> Unit,
+    searchTerm: String? = null,
 ) {
     val vm: DocViewModel = viewModel(key = "doc-$docId")
     LaunchedEffect(docId) { vm.load(docId) }
@@ -114,8 +121,12 @@ fun DocumentScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.flush() }
 
-    BackHandler(enabled = stack.size > 1 || vm.focusedId != null) {
-        if (vm.focusedId != null) vm.clearFocus() else stack = stack.dropLast(1)
+    BackHandler(enabled = stack.size > 1 || vm.focusedId != null || vm.findOpen) {
+        when {
+            vm.focusedId != null -> vm.clearFocus()
+            vm.findOpen -> vm.closeFind()
+            else -> stack = stack.dropLast(1)
+        }
     }
 
     val version = vm.version // read so changes redraw
@@ -128,11 +139,12 @@ fun DocumentScreen(
         }
         return
     }
-    // Opening a sub-page from search: rebuild the path so Back goes to its parent page.
-    LaunchedEffect(root.id, startPageId) {
-        if (startPageId != null && stack.size == 1 && stack[0] == startPageId && startPageId != root.id) {
-            stack = vm.pagePath(startPageId)
-        }
+    // Find in document: jump to the selected match, opening its sub-page if needed.
+    LaunchedEffect(vm.findOpen, vm.findIndex, vm.findMatches) {
+        if (!vm.findOpen) return@LaunchedEffect
+        val (pg, blk) = vm.findMatches.getOrNull(vm.findIndex) ?: return@LaunchedEffect
+        if (stack.last() != pg) stack = vm.pagePath(pg)
+        flashBlock = blk
     }
     val pageId = stack.last()
     val page = vm.page(pageId) ?: root
@@ -146,6 +158,11 @@ fun DocumentScreen(
         flashBlock = flashBlock,
         onFlashDone = { flashBlock = null },
         onShowBackups = { onShowBackups(vm.docId) },
+        term = if (vm.findOpen) vm.findQuery else searchTerm,
+        onOpenFind = {
+            vm.openFind(vm.findQuery.ifBlank { searchTerm ?: "" })
+            vm.selectFindOnPage(stack.last())
+        },
     )
 }
 
@@ -161,6 +178,8 @@ private fun PageView(
     flashBlock: String?,
     onFlashDone: () -> Unit,
     onShowBackups: () -> Unit,
+    term: String?,
+    onOpenFind: () -> Unit,
 ) {
     val c = Q.c
     val ctx = LocalContext.current
@@ -214,6 +233,13 @@ private fun PageView(
 
     Column(Modifier.fillMaxSize().background(c.page)) {
         TopBar(backLabel, onBack) {
+            IconButton(onClick = { vm.undo() }, enabled = vm.canUndo) {
+                Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (vm.canUndo) c.accent else c.tertiary)
+            }
+            IconButton(onClick = { vm.redo() }, enabled = vm.canRedo) {
+                Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (vm.canRedo) c.accent else c.tertiary)
+            }
+            IconButton(onClick = onOpenFind) { Icon(Icons.Filled.Search, "Find in document", tint = c.accent) }
             SyncIcon(doc?.hasLocalEdits == true, doc?.conflict == true || doc?.syncError != null)
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreHoriz, null, tint = c.accent) }
@@ -230,6 +256,8 @@ private fun PageView(
                 }
             }
         }
+
+        if (vm.findOpen) FindBar(vm)
 
         // Sync problems are shown at the top of the document, with the choices.
         doc?.let { d ->
@@ -260,6 +288,7 @@ private fun PageView(
                         onImage = { viewer = it },
                         onLongPress = { blockMenu = it },
                         onBlockLink = { url -> handleInternalLink(vm, url, onOpenPage, ctx) },
+                        term = term,
                     )
                 }
                 item(key = "tail") {
@@ -273,6 +302,8 @@ private fun PageView(
 
         if (vm.focusedId != null) {
             EditorBar(
+                canUndo = vm.canUndo, canRedo = vm.canRedo,
+                onUndo = { vm.undo() }, onRedo = { vm.redo() },
                 onStyle = { styleSheet = true },
                 onIndent = { vm.indentFocused(1) },
                 onOutdent = { vm.indentFocused(-1) },
@@ -375,6 +406,38 @@ private fun TitleField(vm: DocViewModel, page: Node) {
     )
 }
 
+/** Find bar under the navigation bar: matches across the whole document, including sub-pages. */
+@Composable
+private fun FindBar(vm: DocViewModel) {
+    val c = Q.c
+    val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+    Row(
+        Modifier.fillMaxWidth().background(c.page).padding(start = 12.dp, end = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(c.grouped).padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+            BasicTextField(
+                value = vm.findQuery, onValueChange = vm::setFindQuery, singleLine = true,
+                textStyle = TextStyle(fontSize = 16.sp, color = c.text),
+                cursorBrush = SolidColor(c.accent),
+                modifier = Modifier.weight(1f).padding(start = 6.dp).focusRequester(fr),
+                decorationBox = { inner -> if (vm.findQuery.isEmpty()) Text("Find in document", color = c.secondary, fontSize = 16.sp); inner() },
+            )
+            val n = vm.findMatches.size
+            Text(if (vm.findQuery.isBlank()) "" else if (n == 0) "0" else "${vm.findIndex + 1}/$n",
+                color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
+        }
+        IconButton(onClick = { vm.moveFind(-1) }) { Icon(Icons.Filled.KeyboardArrowUp, "Previous", tint = c.accent) }
+        IconButton(onClick = { vm.moveFind(1) }) { Icon(Icons.Filled.KeyboardArrowDown, "Next", tint = c.accent) }
+        TextButton(onClick = { vm.closeFind() }) { Text("Done", color = c.accent) }
+    }
+}
+
 @Composable
 private fun SyncIcon(pending: Boolean, problem: Boolean) {
     val c = Q.c
@@ -404,6 +467,10 @@ private fun Banner(text: String, a: Pair<String, () -> Unit>, b: Pair<String, ()
 /** Craft's keyboard bar: style, indent, lists, inline formats, image, sub-page. */
 @Composable
 private fun EditorBar(
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onStyle: () -> Unit,
     onIndent: () -> Unit,
     onOutdent: () -> Unit,
@@ -419,6 +486,12 @@ private fun EditorBar(
         HorizontalDivider(color = c.separator, thickness = 0.5.dp)
         Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onUndo, enabled = canUndo) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (canUndo) c.text else c.tertiary, modifier = Modifier.size(22.dp))
+                }
+                IconButton(onClick = onRedo, enabled = canRedo) {
+                    Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (canRedo) c.text else c.tertiary, modifier = Modifier.size(22.dp))
+                }
                 BarButton(Icons.Outlined.TextFields, "Style", onStyle)
                 BarButton(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", onIndent)
                 BarButton(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", onOutdent)

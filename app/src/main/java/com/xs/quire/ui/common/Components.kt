@@ -61,7 +61,7 @@ fun TopBar(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBackIos, null, tint = Q.c.accent, modifier = Modifier.size(18.dp))
                 if (backLabel != null) Text(backLabel, color = Q.c.accent, fontSize = 17.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
             }
         } else Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {

@@ -275,6 +275,16 @@ class Repository(private val ctx: Context, val db: QuireDb, val prefs: Prefs) {
     /** (docId, oldId, newId) whenever a temp id is replaced; open editors follow it. */
     val renames = MutableSharedFlow<Triple<String, String, String>>(extraBufferCapacity = 256)
 
+    /** Emits a doc id when sync replaced it with a newer version from Craft (not our own echo). */
+    val externalUpdates = MutableSharedFlow<String>(extraBufferCapacity = 64)
+
+    /** Removes a queued (unsent) delete of [blockId]. True if there was one. */
+    suspend fun cancelDelete(docId: String, blockId: String): Boolean {
+        val op = dao.ops(docId).firstOrNull { it.kind == "delete" && it.target == blockId && it.failedReason == null } ?: return false
+        dao.deleteOp(op.seq)
+        return true
+    }
+
     fun resolve(id: String): String {
         var cur = id
         repeat(5) { cur = idAliases[cur] ?: return cur }

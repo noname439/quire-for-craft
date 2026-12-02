@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** Which document is open, and where in it. */
-data class OpenDoc(val docId: String, val pageId: String? = null, val blockId: String? = null, val nonce: Long = System.nanoTime())
+data class OpenDoc(val docId: String, val pageId: String? = null, val blockId: String? = null, val term: String? = null, val nonce: Long = System.nanoTime())
 
 @Composable
 fun QuireRoot() {
@@ -119,7 +119,7 @@ private fun MainLayout(serif: Boolean, onSerif: (Boolean) -> Unit) {
                     if (d == null) EmptyDetail()
                     else key(d.docId, d.nonce) {
                         DocumentScreen(d.docId, d.pageId, d.blockId, backLabel = null, onBack = null,
-                            onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}") })
+                            onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}") }, searchTerm = d.term)
                     }
                 }
             }
@@ -130,7 +130,7 @@ private fun MainLayout(serif: Boolean, onSerif: (Boolean) -> Unit) {
 }
 
 private fun docRoute(d: OpenDoc) =
-    "doc/${Uri.encode(d.docId)}?page=${Uri.encode(d.pageId ?: "")}&block=${Uri.encode(d.blockId ?: "")}"
+    "doc/${Uri.encode(d.docId)}?page=${Uri.encode(d.pageId ?: "")}&block=${Uri.encode(d.blockId ?: "")}&q=${Uri.encode(d.term ?: "")}"
 
 @Composable
 private fun LibraryNav(
@@ -157,7 +157,8 @@ private fun LibraryNav(
         }
         composable("search") {
             SearchScreen(lib, onBack = { nav.popBackStack() }) { docId, pageId, blockId ->
-                openDoc(OpenDoc(docId, pageId.takeIf { it != docId }, blockId))
+                // Back from the result returns here, to the same results.
+                openDoc(OpenDoc(docId, pageId.takeIf { it != docId }, blockId, lib.query.value))
             }
         }
         composable("settings") {
@@ -173,18 +174,21 @@ private fun LibraryNav(
         }
         run {
             composable(
-                "doc/{id}?page={page}&block={block}",
+                "doc/{id}?page={page}&block={block}&q={q}",
                 arguments = listOf(
                     navArgument("id") { type = NavType.StringType },
                     navArgument("page") { type = NavType.StringType; defaultValue = "" },
                     navArgument("block") { type = NavType.StringType; defaultValue = "" },
+                    navArgument("q") { type = NavType.StringType; defaultValue = "" },
                 ),
             ) { e ->
                 val id = Uri.decode(e.arguments?.getString("id") ?: "")
                 val page = Uri.decode(e.arguments?.getString("page") ?: "").ifBlank { null }
                 val block = Uri.decode(e.arguments?.getString("block") ?: "").ifBlank { null }
-                DocumentScreen(id, page, block, backLabel = "Back", onBack = { nav.popBackStack() },
-                    onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}") })
+                val q = Uri.decode(e.arguments?.getString("q") ?: "").ifBlank { null }
+                val fromSearch = nav.previousBackStackEntry?.destination?.route == "search"
+                DocumentScreen(id, page, block, backLabel = if (fromSearch) "Search" else "Back", onBack = { nav.popBackStack() },
+                    onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}") }, searchTerm = q)
             }
         }
     }

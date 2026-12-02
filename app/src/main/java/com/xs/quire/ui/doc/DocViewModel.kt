@@ -79,6 +79,10 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
                 if (d == docId || old == docId) applyRename(old, new)
             }
         }
+        viewModelScope.launch {
+            // A newer version arrived from Craft: old undo steps would undo someone else's changes.
+            repo.externalUpdates.collect { id -> if (id == docId) clearHistory() }
+        }
     }
 
     fun load(id: String) {
@@ -104,8 +108,10 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun maybeReload() {
         if (focusedId != null || dirty.isNotEmpty()) return
         val fresh = repo.loadTree(docId) ?: return
+        if (fresh.toJson() == root?.toJson()) return
         root = fresh
         version++
+        if (findOpen) recomputeFind()
     }
 
     private fun applyRename(old: String, new: String) {
@@ -181,6 +187,203 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ================= Undo / redo =================
+    // Every change first saves a snapshot of the document. Undo restores the snapshot and queues
+    // whatever edits make Craft match it again (cancelling unsent deletes where possible).
+
+    private val undoStack = ArrayDeque<String>()
+    private val redoStack = ArrayDeque<String>()
+    var canUndo by mutableStateOf(false)
+        private set
+    var canRedo by mutableStateOf(false)
+        private set
+    private var groupKey: String? = null
+    private var groupAt = 0L
+    /** True during one UI event after a step was saved, so nested edits don't save extra steps. */
+    private var inAction = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun updateFlags() {
+        canUndo = undoStack.isNotEmpty(); canRedo = redoStack.isNotEmpty()
+    }
+
+    private fun clearHistory() {
+        undoStack.clear(); redoStack.clear(); groupKey = null; updateFlags()
+    }
+
+    /** Saves an undo step. Typing in the same block without a 1.5 s pause is one step. */
+    private fun checkpoint(group: String? = null) {
+        if (inAction) return
+        val now = System.currentTimeMillis()
+        if (group != null && group == groupKey && now - groupAt < 1500) { groupAt = now; return }
+        val r = root ?: return
+        undoStack.addLast(r.toJson().toString())
+        while (undoStack.size > 100) undoStack.removeFirst()
+        redoStack.clear()
+        groupKey = group; groupAt = now
+        updateFlags()
+        inAction = true
+        mainHandler.post { inAction = false }
+    }
+
+    fun undo() {
+        val snap = undoStack.removeLastOrNull() ?: return
+        val cur = root ?: return
+        redoStack.addLast(cur.toJson().toString())
+        restore(snap)
+        groupKey = null
+        updateFlags()
+    }
+
+    fun redo() {
+        val snap = redoStack.removeLastOrNull() ?: return
+        val cur = root ?: return
+        undoStack.addLast(cur.toJson().toString())
+        restore(snap)
+        groupKey = null
+        updateFlags()
+    }
+
+    private val styleKeys = listOf("textStyle", "listStyle", "indentationLevel", "decorations", "taskInfo", "color", "colorDark")
+
+    private fun restore(json: String) {
+        val cur = root ?: return
+        saveJob?.cancel()
+        flush()
+        focusedId = null
+        focusedParsed = null
+        val tgt = Node.parse(json)
+        tgt.walk { n, _ -> n.id = repo.resolve(n.id) }
+
+        val curMap = HashMap<String, Node>(); val curParent = HashMap<String, String?>()
+        cur.walk { n, p -> curMap[n.id] = n; curParent[n.id] = p?.id }
+        val tgtMap = HashMap<String, Node>()
+        tgt.walk { n, _ -> tgtMap[n.id] = n }
+
+        val actions = mutableListOf<suspend (String) -> Unit>()
+
+        // Blocks that exist now but not in the restored version: delete (top-most only).
+        for ((id, n) in curMap) {
+            val parent = curParent[id] ?: continue
+            if (id !in tgtMap && parent in tgtMap) {
+                val sub = subtree(n)
+                actions.add { d -> repo.recordDelete(d, repo.resolve(id), sub.map { repo.resolve(it) }.toSet()) }
+            }
+        }
+        // Blocks that come back: cancel the unsent delete, or create them again.
+        val topAdded = mutableListOf<Node>()
+        tgt.walk { n, p -> if (n.id !in curMap && p != null && p.id in curMap) topAdded += n }
+        for (a in topAdded) {
+            val sub = mutableListOf<Node>()
+            a.walk { x, _ -> sub += x }
+            val pos = sub.associate { it.id to repo.positionFor(tgt, it) }
+            val files = sub.associate { it.id to localImageFile(it) }
+            val aId = a.id
+            val aTemp = a.isTemp
+            val editable = sub.filter { it.isEditableText }.map { it.id to presentKeys(it) }
+            actions.add { d ->
+                if (!aTemp && repo.cancelDelete(d, repo.resolve(aId))) {
+                    for ((id, keys) in editable) repo.recordUpdate(d, repo.resolve(id), keys)
+                } else {
+                    for (x in sub) {
+                        val p = resolvePos(pos.getValue(x.id))
+                        val f = files[x.id]
+                        if (f != null) repo.recordUpload(d, x.id, p, f, "image/jpeg") else repo.recordInsert(d, x.id, p)
+                    }
+                }
+            }
+        }
+        // Blocks in both: send back whatever text or style differs.
+        for ((id, t) in tgtMap) {
+            val c = curMap[id] ?: continue
+            if (!t.isEditableText) continue
+            val keys = (listOf("markdown") + styleKeys).filter { k -> c.fields[k] != t.fields[k] }.toSet()
+            if (keys.isNotEmpty()) actions.add { d -> repo.recordUpdate(d, repo.resolve(id), keys) }
+        }
+
+        root = tgt
+        version++
+        if (findOpen) recomputeFind()
+        flush()
+        val d = docId
+        ops.trySend {
+            val docNow = repo.docIdRenames[d] ?: d
+            for (a in actions) a(docNow)
+            SyncWorker.schedulePush(qa)
+        }
+    }
+
+    private fun presentKeys(n: Node): Set<String> = (listOf("markdown") + styleKeys).filter { n.fields[it] != null }.toSet()
+
+    private fun localImageFile(n: Node): File? {
+        if (n.type != "image") return null
+        val u = n.url ?: return null
+        if (!u.startsWith("file://")) return null
+        return File(u.removePrefix("file://")).takeIf { it.exists() }
+    }
+
+    // ================= Find in document =================
+
+    var findOpen by mutableStateOf(false)
+        private set
+    var findQuery by mutableStateOf("")
+        private set
+    /** (pageId, blockId) of each match, in reading order across all sub-pages. */
+    var findMatches by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+    var findIndex by mutableIntStateOf(0)
+        private set
+
+    fun openFind(initial: String = findQuery) {
+        findOpen = true
+        setFindQuery(initial)
+    }
+
+    fun closeFind() {
+        findOpen = false
+    }
+
+    fun setFindQuery(q: String) {
+        findQuery = q
+        recomputeFind()
+        findIndex = 0
+    }
+
+    fun moveFind(delta: Int) {
+        val n = findMatches.size
+        if (n == 0) return
+        findIndex = ((findIndex + delta) % n + n) % n
+    }
+
+    /** Selects the first match on [pageId], so opening Find doesn't jump away from the page. */
+    fun selectFindOnPage(pageId: String) {
+        val i = findMatches.indexOfFirst { it.first == pageId }
+        if (i >= 0) findIndex = i
+    }
+
+    /** Jumps to the match for [blockId] if there is one (used when opening from search). */
+    fun selectFindBlock(blockId: String) {
+        val i = findMatches.indexOfFirst { it.second == blockId }
+        if (i >= 0) findIndex = i
+    }
+
+    private fun recomputeFind() {
+        val r = root
+        val q = findQuery.trim().lowercase()
+        if (r == null || q.isEmpty()) { findMatches = emptyList(); return }
+        val out = mutableListOf<Pair<String, String>>()
+        if (CraftMd.plainBlock(r).lowercase().contains(q)) out += r.id to r.id
+        fun go(n: Node, page: String) {
+            for (c in n.children) {
+                if (CraftMd.plainBlock(c).lowercase().contains(q)) out += page to c.id
+                go(c, if (c.isPage) c.id else page)
+            }
+        }
+        go(r, r.id)
+        findMatches = out
+        if (findIndex >= out.size) findIndex = 0
+    }
+
     override fun onCleared() {
         flush()
         ops.close()
@@ -238,6 +441,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         val p = focusedParsed?.takeIf { focusedId == n.id } ?: CraftMd.parse(n)
         val md = p.prefix + body + p.suffix
         if (md == n.markdown) return
+        checkpoint("type:" + n.id)
         n.setStr("markdown", md)
         focusedParsed = p.copy(body = body)
         touch(n, "markdown")
@@ -247,12 +451,14 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         val p = CraftMd.parse(page)
         val md = p.prefix + title.replace("\n", " ") + p.suffix
         if (md == page.markdown) return
+        checkpoint("title:" + page.id)
         page.setStr("markdown", md)
         touch(page, "markdown")
     }
 
     /** Enter key: ends this block and starts a new one carrying the same list style, like Craft. */
     private fun split(n: Node, before: String, after: String, cursor: Int) {
+        checkpoint()
         val parent = root?.parentOf(n.id) ?: return
         // Enter on an empty list item ends the list instead.
         if (before.isEmpty() && after.isEmpty() && (n.listStyle != null || n.indent > 0)) {
@@ -278,6 +484,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun backspaceAtStart(n: Node, rest: String) {
+        checkpoint()
         val parent = root?.parentOf(n.id) ?: run { field = TextFieldValue(ZWSP + rest, TextRange(1)); return }
         // First remove styling, as Craft does: list -> indent -> plain.
         if (n.listStyle != null) { setList(n, null); refocus(n, 0); return }
@@ -311,6 +518,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
     // ================= Block styles =================
 
     private fun restyle(n: Node, change: () -> Unit, vararg keys: String) {
+        checkpoint()
         val body = CraftMd.parse(n).body
         change()
         n.setStr("markdown", CraftMd.build(n, body))
@@ -344,6 +552,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Wraps the selection in the focused block with [open]/[close], or removes the wrap. */
     fun wrapSelection(open: String, close: String = open) {
+        checkpoint()
         val n = focusedNode() ?: return
         val v = field
         val s = v.selection.min.coerceAtLeast(1)
@@ -383,6 +592,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         if (last != null && last.type == "text" && CraftMd.parse(last).body.isEmpty() && last.listStyle == null) {
             focus(last); return
         }
+        checkpoint()
         val n = Node(Node.newTempId(), buildJsonObject { put("type", "text"); put("markdown", "") })
         page.children.add(n)
         insertRecorded(n)
@@ -392,6 +602,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
 
     /** New sub-page right after [after] (or at the end of [page]). Returns its id. */
     fun insertSubPage(page: Node, after: Node?): String {
+        checkpoint()
         val n = Node(Node.newTempId(), buildJsonObject {
             put("type", "page"); put("textStyle", "page"); put("markdown", "Untitled")
         })
@@ -422,6 +633,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
             val n = Node(tempId, buildJsonObject {
                 put("type", "image"); put("url", "file://" + file.absolutePath); put("markdown", "![Image](file://${file.absolutePath})")
             })
+            checkpoint()
             val parent = after?.let { root?.parentOf(it.id) } ?: page
             val idx = after?.let { a -> parent.children.indexOfFirst { it.id == a.id } } ?: (parent.children.size - 1)
             parent.children.add(idx + 1, n)
@@ -440,6 +652,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun delete(n: Node) {
+        checkpoint()
         val parent = root?.parentOf(n.id) ?: return
         val ids = subtree(n)
         parent.children.removeAll { it.id == n.id }

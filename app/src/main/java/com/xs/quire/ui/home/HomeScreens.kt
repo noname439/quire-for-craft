@@ -325,7 +325,9 @@ fun SearchScreen(vm: LibraryViewModel, onBack: () -> Unit, onHit: (docId: String
     val q by vm.query.collectAsState()
     val results by vm.results.collectAsState()
     val fr = remember { androidx.compose.ui.focus.FocusRequester() }
-    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // Only pop the keyboard for a fresh search, not when coming back to the results.
+    androidx.compose.runtime.LaunchedEffect(Unit) { if (vm.query.value.isBlank()) runCatching { fr.requestFocus() } }
 
     Column(Modifier.fillMaxSize().background(c.grouped)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -346,7 +348,7 @@ fun SearchScreen(vm: LibraryViewModel, onBack: () -> Unit, onHit: (docId: String
             TextButton(onClick = onBack) { Text("Cancel", color = c.accent, fontSize = 17.sp) }
         }
         val grouped = results.groupBy { it.docId }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 80.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 80.dp)) {
             if (q.isNotBlank() && results.isEmpty()) item {
                 Text("No matches in downloaded documents.", color = c.secondary, modifier = Modifier.padding(24.dp))
             }

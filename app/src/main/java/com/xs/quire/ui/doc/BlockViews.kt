@@ -102,6 +102,7 @@ fun BlockRow(
     onImage: (String) -> Unit,
     onLongPress: (Node) -> Unit,
     onBlockLink: (String) -> Unit,
+    term: String? = null,
 ) {
     val c = Q.c
     val topGap = when (n.textStyle) { "h1" -> 18.dp; "h2" -> 14.dp; "h3" -> 10.dp; "h4" -> 6.dp; else -> 1.dp }
@@ -115,8 +116,8 @@ fun BlockRow(
     ) {
         val inner: @Composable () -> Unit = {
             when (n.type) {
-                "text" -> TextBlock(n, number, editing, vm, onLongPress, onBlockLink)
-                "page" -> if (n.isCard) CardBlock(n, onOpenPage, onLongPress) else PageBlock(n, number, vm, onOpenPage, onLongPress)
+                "text" -> TextBlock(n, number, editing, vm, onLongPress, onBlockLink, term)
+                "page" -> if (n.isCard) CardBlock(n, onOpenPage, onLongPress) else PageBlock(n, number, vm, onOpenPage, onLongPress, term)
                 "image" -> ImageBlock(n, vm, onImage, onLongPress)
                 "code" -> CodeBlock(n, onLongPress)
                 "line" -> HorizontalDivider(Modifier.padding(vertical = 12.dp).combinedClickable(onClick = {}, onLongClick = { onLongPress(n) }),
@@ -179,7 +180,7 @@ private fun ListMarker(n: Node, number: Int, vm: DocViewModel?, style: TextStyle
 @Composable
 private fun TextBlock(
     n: Node, number: Int, editing: Boolean, vm: DocViewModel?,
-    onLongPress: (Node) -> Unit, onBlockLink: (String) -> Unit,
+    onLongPress: (Node) -> Unit, onBlockLink: (String) -> Unit, term: String?,
 ) {
     val c = Q.c
     val style = styleFor(n)
@@ -199,7 +200,7 @@ private fun TextBlock(
             LaunchedEffect(n.id) { runCatching { fr.requestFocus() } }
         } else {
             val body = CraftMd.parse(n).body
-            val text = remember(n.markdown, c) { renderer.render(body, raw = false) }
+            val text = remember(n.markdown, c, term) { renderer.render(body, raw = false).withTerm(term, c.highlight) }
             Text(
                 text = if (body.isEmpty()) androidx.compose.ui.text.AnnotatedString(" ") else text,
                 style = style,
@@ -216,7 +217,7 @@ private fun TextBlock(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node) -> Unit, onLongPress: (Node) -> Unit) {
+private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node) -> Unit, onLongPress: (Node) -> Unit, term: String?) {
     val c = Q.c
     val style = styleFor(n)
     val title = CraftMd.plain(CraftMd.parse(n).body).ifBlank { "Untitled" }
@@ -229,7 +230,7 @@ private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node
         if (n.listStyle != null) ListMarker(n, number, vm, style)
         Icon(Icons.Outlined.Description, null, tint = c.accent, modifier = Modifier.padding(top = 3.dp, end = 6.dp).size(19.dp))
         Text(
-            title, style = style.copy(fontWeight = FontWeight.Medium),
+            androidx.compose.ui.text.AnnotatedString(title).withTerm(term, c.highlight), style = style.copy(fontWeight = FontWeight.Medium),
             textDecoration = TextDecoration.Underline,
             modifier = Modifier.weight(1f),
         )
