@@ -93,6 +93,11 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
             loaded = true
             version++
             repo.dao.markOpened(docId, System.currentTimeMillis())
+            folderName = repo.dao.doc(docId)?.let { d ->
+                d.folderId?.let { fid -> repo.dao.folders().firstOrNull { it.id == fid }?.name } ?: when (d.location) {
+                    "daily_notes" -> "Daily Notes"; "templates" -> "Templates"; else -> "Unsorted"
+                }
+            }
         }
         viewModelScope.launch {
             var lastLocal = -1L
@@ -133,6 +138,48 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (path.firstOrNull() != r.id) path.add(0, r.id)
         return path
+    }
+
+    /** Folder shown in the breadcrumb. */
+    var folderName by mutableStateOf<String?>(null)
+        private set
+
+    val spaceName: String get() = qa.prefs.spaceName ?: "Craft"
+
+    data class Entry(val pageId: String, val node: Node, val level: Int)
+
+    /** Headings and sub-pages, for the outline tab. */
+    fun outline(): List<Entry> {
+        val r = root ?: return emptyList()
+        val out = mutableListOf<Entry>()
+        fun go(page: Node, depth: Int) {
+            for (c in page.children) {
+                val h = CraftMd.headingLevel(c.textStyle)
+                if (c.isPage) { out += Entry(page.id, c, depth); go(c, depth + 1) }
+                else if (h != null) out += Entry(page.id, c, depth + h - 1)
+            }
+        }
+        go(r, 0)
+        return out
+    }
+
+    /** All to-dos in the document, including sub-pages. */
+    fun tasks(): List<Entry> = collect { it.listStyle == "task" }
+
+    /** Images and files in the document. */
+    fun attachments(): List<Entry> = collect { it.type == "image" || it.type == "file" }
+
+    private fun collect(pred: (Node) -> Boolean): List<Entry> {
+        val r = root ?: return emptyList()
+        val out = mutableListOf<Entry>()
+        fun go(page: Node) {
+            for (c in page.children) {
+                if (pred(c)) out += Entry(page.id, c, 0)
+                if (c.isPage) go(c)
+            }
+        }
+        go(r)
+        return out
     }
 
     fun page(pageId: String?): Node? {
@@ -335,8 +382,12 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     fun openFind(initial: String = findQuery) {
-        findOpen = true
         updateFind(initial)
+    }
+
+    /** User picked a match: highlight stays on and the find pill appears. */
+    fun pickFind(i: Int) {
+        if (i in findMatches.indices) { findIndex = i; findOpen = true }
     }
 
     fun closeFind() {

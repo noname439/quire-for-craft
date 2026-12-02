@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -215,27 +216,117 @@ private fun TextBlock(
     }
 }
 
+/**
+ * A sub-page, drawn the way Craft does: a small thumbnail of the page's contents, the title,
+ * and a grey line previewing what's inside.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node) -> Unit, onLongPress: (Node) -> Unit, term: String?) {
     val c = Q.c
     val style = styleFor(n)
     val title = CraftMd.plain(CraftMd.parse(n).body).ifBlank { "Untitled" }
+    val preview = remember(n, n.children.size) { pagePreview(n) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .combinedClickable(onClick = { onOpenPage(n) }, onLongClick = { onLongPress(n) })
-            .padding(vertical = 3.dp),
-        verticalAlignment = Alignment.Top,
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (n.listStyle != null) ListMarker(n, number, vm, style)
-        Icon(Icons.Outlined.Description, null, tint = c.accent, modifier = Modifier.padding(top = 3.dp, end = 6.dp).size(19.dp))
-        Text(
-            androidx.compose.ui.text.AnnotatedString(title).withTerm(term, c.highlight), style = style.copy(fontWeight = FontWeight.Medium),
-            textDecoration = TextDecoration.Underline,
-            modifier = Modifier.weight(1f),
-        )
-        if (n.children.isNotEmpty()) Text("${n.children.size}", fontSize = 13.sp, color = c.tertiary, modifier = Modifier.padding(top = 4.dp, start = 6.dp))
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = c.tertiary, modifier = Modifier.padding(top = 1.dp))
+        if (n.listStyle != null) Box(Modifier.align(Alignment.Top).padding(top = 6.dp)) { ListMarker(n, number, vm, style) }
+        PageThumb(n, vm)
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(
+                androidx.compose.ui.text.AnnotatedString(title).withTerm(term, c.highlight),
+                style = style.copy(fontWeight = FontWeight.Medium, textDecoration = null),
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            if (preview.isNotBlank()) Text(
+                preview, fontSize = 15.sp, lineHeight = 20.sp, color = c.secondary, fontFamily = Q.body,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+/** Craft-style one-line summary of a page: its first blocks joined with " · ". */
+fun pagePreview(n: Node): String {
+    val parts = mutableListOf<String>()
+    for (ch in n.children) {
+        val t = when (ch.type) {
+            "table" -> "Table"
+            "image" -> "Image"
+            "file" -> ch.str("fileName") ?: "File"
+            "line" -> ""
+            else -> CraftMd.plainBlock(ch)
+        }.replace('\n', ' ').trim()
+        if (t.isNotEmpty()) parts += t
+        if (parts.joinToString(" · ").length > 120) break
+    }
+    return parts.joinToString(" · ")
+}
+
+/** Miniature of a page's first blocks, like the page icons in Craft. */
+@Composable
+fun PageThumb(n: Node, vm: DocViewModel?, width: Int = 38, height: Int = 50) {
+    val c = Q.c
+    val ink = if (c.dark) Color(0xFF8E8E94) else Color(0xFF6E6E74)
+    val faint = if (c.dark) Color(0xFF5A5A60) else Color(0xFFC9C9CE)
+    Box(
+        Modifier.size(width.dp, height.dp)
+            .shadow(1.5.dp, RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (c.dark) Color(0xFF2A2A2E) else Color.White)
+            .border(0.75.dp, c.separator, RoundedCornerShape(5.dp))
+            .padding(horizontal = 5.dp, vertical = 6.dp)
+    ) {
+        Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)) {
+            var used = 0
+            for (ch in n.children) {
+                if (used >= 7) break
+                val indent = (ch.indent * 3).dp
+                when {
+                    ch.type == "image" -> {
+                        val local = vm?.mediaFor(ch.url)
+                        AsyncImage(model = local ?: ch.url, contentDescription = null, contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(1.5.dp)))
+                        used += 3
+                    }
+                    ch.type == "table" -> {
+                        Column(Modifier.fillMaxWidth().border(0.75.dp, faint, RoundedCornerShape(1.dp))) {
+                            repeat(3) { r ->
+                                Row(Modifier.fillMaxWidth().height(3.dp)) {
+                                    repeat(3) { k ->
+                                        Box(Modifier.weight(1f).fillMaxHeight().border(0.25.dp, faint))
+                                    }
+                                }
+                            }
+                        }
+                        used += 3
+                    }
+                    ch.type == "line" -> {}
+                    else -> {
+                        val len = CraftMd.plainBlock(ch).length
+                        val frac = (0.35f + len / 70f).coerceAtMost(1f)
+                        val heading = CraftMd.headingLevel(ch.textStyle) != null
+                        Row(Modifier.fillMaxWidth().padding(start = indent), verticalAlignment = Alignment.CenterVertically) {
+                            if (ch.listStyle != null || ch.isPage) {
+                                Box(Modifier.size(2.dp).clip(CircleShape).background(ink))
+                                Spacer(Modifier.width(2.dp))
+                            }
+                            Box(
+                                Modifier.fillMaxWidth(frac).height(if (heading) 2.5.dp else 1.75.dp)
+                                    .clip(RoundedCornerShape(1.dp)).background(if (heading) ink else faint)
+                            )
+                        }
+                        used += 1
+                    }
+                }
+            }
+            if (used == 0) repeat(3) { i ->
+                Box(Modifier.fillMaxWidth(if (i == 2) 0.6f else 1f).height(1.75.dp).background(faint))
+            }
+        }
     }
 }
 

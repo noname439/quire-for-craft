@@ -10,6 +10,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.automirrored.filled.ArrowBackIosNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -118,6 +132,7 @@ fun DocumentScreen(
     LaunchedEffect(docId) { vm.load(docId) }
     var stack by rememberSaveable(docId) { mutableStateOf(listOf(startPageId ?: docId)) }
     var flashBlock by remember(docId) { mutableStateOf(focusBlockId) }
+    var sheetTab by remember(docId) { mutableStateOf<SheetTab?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.flush() }
 
@@ -139,7 +154,7 @@ fun DocumentScreen(
         }
         return
     }
-    // Find in document: jump to the selected match, opening its sub-page if needed.
+    // Find in page: jump to the selected match, opening its sub-page if needed.
     LaunchedEffect(vm.findOpen, vm.findIndex, vm.findMatches) {
         if (!vm.findOpen) return@LaunchedEffect
         val (pg, blk) = vm.findMatches.getOrNull(vm.findIndex) ?: return@LaunchedEffect
@@ -148,23 +163,42 @@ fun DocumentScreen(
     }
     val pageId = stack.last()
     val page = vm.page(pageId) ?: root
-    val parentTitle = if (stack.size > 1) vm.page(stack[stack.size - 2])?.let { CraftMd.plain(CraftMd.parse(it).body) } else backLabel
+    fun titleOf(n: Node?) = n?.let { CraftMd.plain(CraftMd.parse(it).body).ifBlank { "Untitled" } } ?: ""
+    val crumbs = if (stack.size == 1 && page.id == root.id) listOfNotNull(vm.folderName, titleOf(root))
+        else listOf(titleOf(vm.page(stack.getOrNull(stack.size - 2)) ?: root), titleOf(page))
 
     PageView(
         vm = vm, page = page, version = version,
-        backLabel = parentTitle?.ifBlank { "Back" },
+        crumbs = crumbs,
         onBack = if (stack.size > 1) ({ vm.clearFocus(); stack = stack.dropLast(1) }) else onBack,
         onOpenPage = { p -> vm.clearFocus(); stack = stack + p.id },
         flashBlock = flashBlock,
         onFlashDone = { flashBlock = null },
         onShowBackups = { onShowBackups(vm.docId) },
-        term = if (vm.findOpen) vm.findQuery else searchTerm,
-        onOpenFind = {
-            vm.openFind(vm.findQuery.ifBlank { searchTerm ?: "" })
-            vm.selectFindOnPage(stack.last())
+        term = if (vm.findOpen || sheetTab == SheetTab.Find) vm.findQuery else searchTerm,
+        onOpenSheet = { tab ->
+            vm.clearFocus()
+            if (tab == SheetTab.Find && vm.findQuery.isBlank() && !searchTerm.isNullOrBlank()) vm.openFind(searchTerm)
+            sheetTab = tab
         },
     )
+
+    sheetTab?.let { tab ->
+        DocSheet(
+            vm = vm, root = root, tab = tab,
+            onTab = { sheetTab = it },
+            onClose = { sheetTab = null },
+            onGoTo = { pg, blk ->
+                sheetTab = null
+                if (stack.last() != pg) stack = vm.pagePath(pg)
+                flashBlock = blk
+            },
+            onPickFind = { i -> sheetTab = null; vm.pickFind(i) },
+        )
+    }
 }
+
+enum class SheetTab { Outline, Tasks, Attachments, Find }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -172,14 +206,14 @@ private fun PageView(
     vm: DocViewModel,
     page: Node,
     version: Int,
-    backLabel: String?,
+    crumbs: List<String>,
     onBack: (() -> Unit)?,
     onOpenPage: (Node) -> Unit,
     flashBlock: String?,
     onFlashDone: () -> Unit,
     onShowBackups: () -> Unit,
     term: String?,
-    onOpenFind: () -> Unit,
+    onOpenSheet: (SheetTab) -> Unit,
 ) {
     val c = Q.c
     val ctx = LocalContext.current
@@ -225,99 +259,139 @@ private fun PageView(
         val id = flashBlock ?: return@LaunchedEffect
         val i = blocks.indexOfFirst { it.id == id }
         if (i >= 0) {
-            listState.scrollToItem(i + 2)
+            listState.animateScrollToItem(i + 1)
             kotlinx.coroutines.delay(1800)
             onFlashDone()
         }
     }
 
-    Column(Modifier.fillMaxSize().background(c.page)) {
-        TopBar(backLabel, onBack) {
-            IconButton(onClick = { vm.undo() }, enabled = vm.canUndo) {
-                Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (vm.canUndo) c.accent else c.tertiary)
-            }
-            IconButton(onClick = { vm.redo() }, enabled = vm.canRedo) {
-                Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (vm.canRedo) c.accent else c.tertiary)
-            }
-            IconButton(onClick = onOpenFind) { Icon(Icons.Filled.Search, "Find in document", tint = c.accent) }
-            SyncIcon(doc?.hasLocalEdits == true, doc?.conflict == true || doc?.syncError != null)
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreHoriz, null, tint = c.accent) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Add sub-page") }, onClick = { menu = false; onOpenPage(page.find(vm.insertSubPage(page, page.children.lastOrNull())) ?: page) })
-                    DropdownMenuItem(text = { Text("Add image") }, onClick = { menu = false; askImage(page.children.lastOrNull()) })
-                    DropdownMenuItem(text = { Text("Copy page as text") }, onClick = {
-                        menu = false; copyText(ctx, pageAsText(page))
-                    })
-                    vm.craftWebLink()?.let { link ->
-                        DropdownMenuItem(text = { Text("Open in Craft (web)") }, onClick = { menu = false; openUrl(ctx, link) })
+    Box(Modifier.fillMaxSize().background(c.page)) {
+        Column(Modifier.fillMaxSize()) {
+            DocTopBar(
+                onBack = onBack,
+                crumbs = crumbs,
+                pending = doc?.hasLocalEdits == true,
+                problem = doc?.conflict == true || doc?.syncError != null,
+                onShare = { shareText(ctx, pageAsText(page)) },
+                onMenu = { menu = true },
+                menu = {
+                    CraftMenu(expanded = menu, onDismiss = { menu = false }) {
+                        CraftMenuItem("Find in Page") { menu = false; onOpenSheet(SheetTab.Find) }
+                        CraftMenuItem("Table of Contents") { menu = false; onOpenSheet(SheetTab.Outline) }
+                        CraftMenuDivider()
+                        CraftMenuItem("Add Sub-page") { menu = false; onOpenPage(page.find(vm.insertSubPage(page, page.children.lastOrNull())) ?: page) }
+                        CraftMenuItem("Add Image") { menu = false; askImage(page.children.lastOrNull()) }
+                        CraftMenuDivider()
+                        CraftMenuItem("Undo", enabled = vm.canUndo) { menu = false; vm.undo() }
+                        CraftMenuItem("Redo", enabled = vm.canRedo) { menu = false; vm.redo() }
+                        CraftMenuDivider()
+                        CraftMenuItem("Copy Page as Text") { menu = false; copyText(ctx, pageAsText(page)) }
+                        vm.craftWebLink()?.let { link -> CraftMenuItem("Open in Craft (web)") { menu = false; openUrl(ctx, link) } }
+                        CraftMenuItem("Backups") { menu = false; onShowBackups() }
                     }
-                    DropdownMenuItem(text = { Text("Backups of this document") }, onClick = { menu = false; onShowBackups() })
-                }
-            }
-        }
-
-        if (vm.findOpen) FindBar(vm)
-
-        // Sync problems are shown at the top of the document, with the choices.
-        doc?.let { d ->
-            if (d.conflict) Banner(
-                "This document changed in Craft after your edits here. Nothing has been overwritten. Both versions are saved in Backups.",
-                "Keep my edits" to { vm.keepMine(); Unit }, "Use Craft's version" to { vm.useCraft(); Unit },
-            ) else if (d.syncError != null) Banner(
-                d.syncError,
-                "Retry" to { vm.retryFailed(); Unit }, "Discard my edits" to { vm.discardFailed(); Unit },
-            )
-        }
-
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, bottom = 16.dp),
-            ) {
-                item(key = "title") { TitleField(vm, page) }
-                item(key = "gap") { Spacer(Modifier.height(10.dp)) }
-                itemsIndexed(blocks, key = { _, b -> b.id }) { i, b ->
-                    BlockRow(
-                        n = b, number = numbers.getOrElse(i) { 0 },
-                        editing = vm.focusedId == b.id,
-                        vm = vm,
-                        highlight = flashBlock == b.id,
-                        onOpenPage = onOpenPage,
-                        onImage = { viewer = it },
-                        onLongPress = { blockMenu = it },
-                        onBlockLink = { url -> handleInternalLink(vm, url, onOpenPage, ctx) },
-                        term = term,
-                    )
-                }
-                item(key = "tail") {
-                    // Tapping below the last block starts a new line, as in Craft.
-                    Box(Modifier.fillMaxWidth().height(260.dp).clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    ) { vm.appendBlock(page) })
-                }
-            }
-        }
-
-        if (vm.focusedId != null) {
-            EditorBar(
-                canUndo = vm.canUndo, canRedo = vm.canRedo,
-                onUndo = { vm.undo() }, onRedo = { vm.redo() },
-                onStyle = { styleSheet = true },
-                onIndent = { vm.indentFocused(1) },
-                onOutdent = { vm.indentFocused(-1) },
-                onBullet = { vm.focusedNode()?.let { vm.setList(it, if (it.listStyle == "bullet") null else "bullet") } },
-                onTask = { vm.focusedNode()?.let { vm.setList(it, if (it.listStyle == "task") null else "task") } },
-                onWrap = { o, cl -> vm.wrapSelection(o, cl) },
-                onImage = { askImage(vm.focusedNode()) },
-                onSubPage = {
-                    val after = vm.focusedNode()
-                    val id = vm.insertSubPage(page, after)
-                    page.find(id)?.let(onOpenPage)
                 },
-                onDone = { vm.clearFocus(); focusManager.clearFocus() },
             )
+
+            // Sync problems are shown at the top of the document, with the choices.
+            doc?.let { d ->
+                if (d.conflict) Banner(
+                    "This document changed in Craft after your edits here. Nothing has been overwritten. Both versions are saved in Backups.",
+                    "Keep my edits" to { vm.keepMine(); Unit }, "Use Craft's version" to { vm.useCraft(); Unit },
+                ) else if (d.syncError != null) Banner(
+                    d.syncError,
+                    "Retry" to { vm.retryFailed(); Unit }, "Discard my edits" to { vm.discardFailed(); Unit },
+                )
+            }
+
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, bottom = 16.dp),
+                ) {
+                    item(key = "title") {
+                        Column {
+                            TitleField(vm, page)
+                            HorizontalDivider(Modifier.padding(top = 14.dp, bottom = 8.dp), color = c.separator, thickness = 1.dp)
+                        }
+                    }
+                    item(key = "gap") { Spacer(Modifier.height(6.dp)) }
+                    itemsIndexed(blocks, key = { _, b -> b.id }) { i, b ->
+                        BlockRow(
+                            n = b, number = numbers.getOrElse(i) { 0 },
+                            editing = vm.focusedId == b.id,
+                            vm = vm,
+                            highlight = flashBlock == b.id,
+                            onOpenPage = onOpenPage,
+                            onImage = { viewer = it },
+                            onLongPress = { blockMenu = it },
+                            onBlockLink = { url -> handleInternalLink(vm, url, onOpenPage, ctx) },
+                            term = term,
+                        )
+                    }
+                    item(key = "tail") {
+                        // Tapping below the last block starts a new line, as in Craft.
+                        Box(Modifier.fillMaxWidth().height(260.dp).clickable(
+                            interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        ) { vm.appendBlock(page) })
+                    }
+                }
+            }
+
+            if (vm.focusedId != null) {
+                EditorBar(
+                    canUndo = vm.canUndo, canRedo = vm.canRedo,
+                    onUndo = { vm.undo() }, onRedo = { vm.redo() },
+                    onStyle = { styleSheet = true },
+                    onIndent = { vm.indentFocused(1) },
+                    onOutdent = { vm.indentFocused(-1) },
+                    onBullet = { vm.focusedNode()?.let { vm.setList(it, if (it.listStyle == "bullet") null else "bullet") } },
+                    onTask = { vm.focusedNode()?.let { vm.setList(it, if (it.listStyle == "task") null else "task") } },
+                    onWrap = { o, cl -> vm.wrapSelection(o, cl) },
+                    onImage = { askImage(vm.focusedNode()) },
+                    onSubPage = {
+                        val after = vm.focusedNode()
+                        val id = vm.insertSubPage(page, after)
+                        page.find(id)?.let(onOpenPage)
+                    },
+                    onDone = { vm.clearFocus(); focusManager.clearFocus() },
+                )
+            }
+        }
+
+        // Craft's floating bars at the bottom of a document.
+        if (vm.focusedId == null) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (vm.findOpen) {
+                    FloatingPill {
+                        PillIcon(Icons.Filled.KeyboardArrowUp, "Previous match") { vm.moveFind(-1) }
+                        Text(
+                            if (vm.findMatches.isEmpty()) "0" else "${vm.findIndex + 1} / ${vm.findMatches.size}",
+                            color = c.text, fontSize = 15.sp, modifier = Modifier.clickable { onOpenSheet(SheetTab.Find) }.padding(horizontal = 4.dp),
+                        )
+                        PillIcon(Icons.Filled.KeyboardArrowDown, "Next match") { vm.moveFind(1) }
+                        PillIcon(Icons.Filled.Close, "Close find") { vm.closeFind() }
+                    }
+                } else {
+                    FloatingPill {
+                        PillIcon(Icons.AutoMirrored.Filled.Undo, "Undo", enabled = vm.canUndo) { vm.undo() }
+                        PillIcon(Icons.AutoMirrored.Filled.Redo, "Redo", enabled = vm.canRedo) { vm.redo() }
+                        PillIcon(Icons.Filled.Search, "Find in Page") { onOpenSheet(SheetTab.Find) }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                FloatingPill {
+                    PillIcon(Icons.AutoMirrored.Filled.FormatListBulleted, "Table of Contents") { onOpenSheet(SheetTab.Outline) }
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(c.text).clickable { vm.appendBlock(page) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Filled.Add, "Add block", tint = c.page, modifier = Modifier.size(24.dp)) }
+                }
+            }
         }
     }
 
@@ -354,7 +428,7 @@ private fun PageView(
             text = {
                 Text(
                     (if (count > 0) "It contains $count block${if (count == 1) "" else "s"}, which will be deleted too. " else "") +
-                        "Craft can restore it from the document's version history; a copy is also kept in Backups at the next sync."
+                        "You can undo this, and Craft's version history keeps a copy."
                 )
             },
             confirmButton = { TextButton(onClick = { vm.delete(n); confirmDelete = null }) { Text("Delete", color = Color(0xFFE5484D)) } },
@@ -387,6 +461,278 @@ private fun PageView(
     viewer?.let { url -> ImageViewer(url) { viewer = null } }
 }
 
+/** Craft's document bar: back chevron, folder / page breadcrumb, share and the ⋯ menu. */
+@Composable
+private fun DocTopBar(
+    onBack: (() -> Unit)?,
+    crumbs: List<String>,
+    pending: Boolean,
+    problem: Boolean,
+    onShare: () -> Unit,
+    onMenu: () -> Unit,
+    menu: @Composable () -> Unit,
+) {
+    val c = Q.c
+    val bar = if (c.dark) c.page else Color(0xFFF7F7F8)
+    Column(Modifier.fillMaxWidth().background(bar)) {
+        Row(
+            Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBackIosNew, "Back", tint = c.text, modifier = Modifier.size(22.dp))
+            } else Spacer(Modifier.width(12.dp))
+            Row(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Folder, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                crumbs.forEachIndexed { i, t ->
+                    if (i > 0) Text(" / ", color = c.secondary, fontSize = 16.sp)
+                    Text(t, color = c.secondary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                }
+            }
+            SyncIcon(pending, problem)
+            IconButton(onClick = onShare) { Icon(Icons.Outlined.IosShare, "Share", tint = c.text, modifier = Modifier.size(23.dp)) }
+            Box {
+                IconButton(onClick = onMenu) {
+                    Box(Modifier.size(25.dp).border(1.6.dp, c.text, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.MoreHoriz, "More", tint = c.text, modifier = Modifier.size(17.dp))
+                    }
+                }
+                menu()
+            }
+        }
+        HorizontalDivider(color = c.separator, thickness = 0.5.dp)
+    }
+}
+
+/** White rounded popup menu like Craft's, instead of the tinted Material one. */
+@Composable
+private fun CraftMenu(expanded: Boolean, onDismiss: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val c = Q.c
+    DropdownMenu(
+        expanded = expanded, onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp), containerColor = c.card,
+        shadowElevation = 14.dp, tonalElevation = 0.dp,
+        modifier = Modifier.widthIn(min = 230.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun CraftMenuItem(label: String, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
+    val c = Q.c
+    DropdownMenuItem(
+        text = { Text(label, fontSize = 17.sp, color = when { danger -> Color(0xFFE5484D); enabled -> c.text; else -> c.tertiary }) },
+        onClick = onClick, enabled = enabled,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun CraftMenuDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = 18.dp, vertical = 4.dp), color = Q.c.separator, thickness = 0.5.dp)
+}
+
+@Composable
+private fun FloatingPill(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    val c = Q.c
+    Row(
+        Modifier.shadow(10.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp))
+            .background(if (c.dark) Color(0xFF2A2A2E) else Color.White).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun PillIcon(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val c = Q.c
+    Box(
+        Modifier.size(42.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = if (enabled) c.text else c.tertiary, modifier = Modifier.size(25.dp)) }
+}
+
+/**
+ * Craft's page panel: document header, then Outline, To-dos, Attachments and Find tabs.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DocSheet(
+    vm: DocViewModel,
+    root: Node,
+    tab: SheetTab,
+    onTab: (SheetTab) -> Unit,
+    onClose: () -> Unit,
+    onGoTo: (pageId: String, blockId: String) -> Unit,
+    onPickFind: (Int) -> Unit,
+) {
+    val c = Q.c
+    val doc by vm.doc.collectAsState()
+    val sheetBg = if (c.dark) Color(0xFF1C1C1E) else Color(0xFFF4F4F6)
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = sheetBg) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.8f).padding(horizontal = 18.dp)) {
+            // Header
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PageThumb(root, vm, 34, 44)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(CraftMd.plain(CraftMd.parse(root).body).ifBlank { "Untitled" }, fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("In ${vm.spaceName}" + (doc?.serverModifiedAt?.let { " • " + com.xs.quire.ui.common.friendlyDate(it) } ?: ""),
+                        fontSize = 14.sp, color = c.secondary, maxLines = 1)
+                }
+                Box(Modifier.size(30.dp).clip(CircleShape).background(c.tertiary.copy(alpha = 0.5f)).clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Close, "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            // Segmented tabs
+            Row(
+                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(22.dp))
+                    .background(if (c.dark) Color(0xFF2C2C30) else Color(0xFFE6E6EB)).padding(3.dp)
+            ) {
+                listOf(
+                    SheetTab.Outline to Icons.AutoMirrored.Filled.FormatListBulleted,
+                    SheetTab.Tasks to Icons.Outlined.CheckCircle,
+                    SheetTab.Attachments to Icons.Outlined.AttachFile,
+                    SheetTab.Find to Icons.Filled.Search,
+                ).forEach { (t, icon) ->
+                    val sel = t == tab
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp))
+                            .background(if (sel) (if (c.dark) Color(0xFF48484E) else Color.White) else Color.Transparent)
+                            .clickable { onTab(t) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(icon, t.name, tint = if (sel) c.text else c.secondary, modifier = Modifier.size(22.dp)) }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            when (tab) {
+                SheetTab.Find -> FindTab(vm, onPickFind)
+                SheetTab.Outline -> {
+                    val items = remember(vm.version) { vm.outline() }
+                    EntryList(items, "No headings or sub-pages yet.") { e ->
+                        Row(Modifier.fillMaxWidth().clickable { onGoTo(e.pageId, e.node.id) }
+                            .padding(start = (e.level * 16).dp, top = 9.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (e.node.isPage) { PageThumb(e.node, vm, 18, 24); Spacer(Modifier.width(10.dp)) }
+                            Text(CraftMd.plainBlock(e.node).ifBlank { "Untitled" }, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontSize = 16.sp, fontWeight = if (e.node.textStyle in setOf("h1", "h2")) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+                SheetTab.Tasks -> {
+                    val items = remember(vm.version) { vm.tasks() }
+                    EntryList(items, "No to-dos in this document.") { e ->
+                        Row(Modifier.fillMaxWidth().clickable { onGoTo(e.pageId, e.node.id) }.padding(vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            val done = e.node.taskDone
+                            Box(Modifier.size(20.dp).clip(RoundedCornerShape(6.dp)).background(if (done) c.accent else Color.Transparent)
+                                .border(1.5.dp, if (done) c.accent else c.tertiary, RoundedCornerShape(6.dp))
+                                .clickable { vm.toggleTask(e.node) }, contentAlignment = Alignment.Center) {
+                                if (done) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                            Text(CraftMd.plainBlock(e.node).ifBlank { "To-do" }, color = if (done) c.secondary else c.text, fontSize = 16.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
+                SheetTab.Attachments -> {
+                    val items = remember(vm.version) { vm.attachments() }
+                    EntryList(items, "No images or files in this document.") { e ->
+                        Row(Modifier.fillMaxWidth().clickable { onGoTo(e.pageId, e.node.id) }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (e.node.type == "image") {
+                                AsyncImage(model = vm.mediaFor(e.node.url) ?: e.node.url, contentDescription = null,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(c.code))
+                            } else {
+                                Box(Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(c.code), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Outlined.AttachFile, null, tint = c.accent)
+                                }
+                            }
+                            Text(if (e.node.type == "image") "Image" else e.node.str("fileName") ?: "File", color = c.text, fontSize = 16.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntryList(items: List<DocViewModel.Entry>, empty: String, row: @Composable (DocViewModel.Entry) -> Unit) {
+    val c = Q.c
+    if (items.isEmpty()) { Text(empty, color = c.secondary, modifier = Modifier.padding(top = 10.dp)); return }
+    LazyColumn(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card).padding(horizontal = 14.dp)) {
+        itemsIndexed(items) { i, e ->
+            row(e)
+            if (i < items.lastIndex) HorizontalDivider(color = c.separator, thickness = 0.5.dp)
+        }
+    }
+}
+
+@Composable
+private fun FindTab(vm: DocViewModel, onPick: (Int) -> Unit) {
+    val c = Q.c
+    val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Find", color = c.secondary, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (vm.findQuery.isNotBlank()) Text("${vm.findMatches.size} result${if (vm.findMatches.size == 1) "" else "s"}",
+            color = c.secondary, fontSize = 14.sp)
+    }
+    Spacer(Modifier.height(10.dp))
+    Row(
+        Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(14.dp)).background(c.card)
+            .border(1.dp, c.separator, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(20.dp))
+        BasicTextField(
+            value = vm.findQuery, onValueChange = vm::updateFind, singleLine = true,
+            textStyle = TextStyle(fontSize = 17.sp, color = c.text),
+            cursorBrush = SolidColor(c.accent),
+            modifier = Modifier.weight(1f).padding(start = 10.dp).focusRequester(fr),
+            decorationBox = { inner -> if (vm.findQuery.isEmpty()) Text("Find text on page", color = c.tertiary, fontSize = 17.sp); inner() },
+        )
+        if (vm.findQuery.isNotEmpty()) Icon(Icons.Filled.Close, "Clear", tint = c.secondary,
+            modifier = Modifier.size(20.dp).clickable { vm.updateFind("") })
+    }
+    Spacer(Modifier.height(12.dp))
+    val root = vm.root ?: return
+    val matches = vm.findMatches
+    if (matches.isNotEmpty()) {
+        LazyColumn(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card)) {
+            itemsIndexed(matches) { i, (pg, blk) ->
+                val n = root.find(blk)
+                val text = n?.let { CraftMd.plainBlock(it) } ?: ""
+                val where = if (pg == root.id) null else root.find(pg)?.let { CraftMd.plain(CraftMd.parse(it).body) }
+                Column(Modifier.fillMaxWidth().clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(androidx.compose.ui.text.AnnotatedString(findSnippet(text, vm.findQuery)).withTerm(vm.findQuery, c.highlight),
+                        color = c.text, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (where != null) Text("in $where", color = c.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (i < matches.lastIndex) HorizontalDivider(Modifier.padding(start = 14.dp), color = c.separator, thickness = 0.5.dp)
+            }
+        }
+    }
+}
+
+private fun findSnippet(text: String, q: String): String {
+    val i = text.lowercase().indexOf(q.trim().lowercase())
+    return if (i > 50) "…" + text.substring(i - 30) else text
+}
+
+private fun shareText(ctx: Context, text: String) {
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+        .putExtra(android.content.Intent.EXTRA_TEXT, text)
+    ctx.startActivity(android.content.Intent.createChooser(send, "Share page").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
 @Composable
 private fun TitleField(vm: DocViewModel, page: Node) {
     val c = Q.c
@@ -404,38 +750,6 @@ private fun TitleField(vm: DocViewModel, page: Node) {
             inner()
         },
     )
-}
-
-/** Find bar under the navigation bar: matches across the whole document, including sub-pages. */
-@Composable
-private fun FindBar(vm: DocViewModel) {
-    val c = Q.c
-    val fr = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
-    Row(
-        Modifier.fillMaxWidth().background(c.page).padding(start = 12.dp, end = 4.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(c.grouped).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(18.dp))
-            BasicTextField(
-                value = vm.findQuery, onValueChange = vm::updateFind, singleLine = true,
-                textStyle = TextStyle(fontSize = 16.sp, color = c.text),
-                cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.weight(1f).padding(start = 6.dp).focusRequester(fr),
-                decorationBox = { inner -> if (vm.findQuery.isEmpty()) Text("Find in document", color = c.secondary, fontSize = 16.sp); inner() },
-            )
-            val n = vm.findMatches.size
-            Text(if (vm.findQuery.isBlank()) "" else if (n == 0) "0" else "${vm.findIndex + 1}/$n",
-                color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
-        }
-        IconButton(onClick = { vm.moveFind(-1) }) { Icon(Icons.Filled.KeyboardArrowUp, "Previous", tint = c.accent) }
-        IconButton(onClick = { vm.moveFind(1) }) { Icon(Icons.Filled.KeyboardArrowDown, "Next", tint = c.accent) }
-        TextButton(onClick = { vm.closeFind() }) { Text("Done", color = c.accent) }
-    }
 }
 
 @Composable
