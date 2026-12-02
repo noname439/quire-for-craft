@@ -15,7 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.automirrored.filled.ArrowBackIosNew
+import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -480,7 +480,7 @@ private fun DocTopBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onBack != null) IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBackIosNew, "Back", tint = c.text, modifier = Modifier.size(22.dp))
+                Icon(Icons.Filled.ArrowBackIosNew, "Back", tint = c.text, modifier = Modifier.size(22.dp))
             } else Spacer(Modifier.width(12.dp))
             Row(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Folder, null, tint = c.secondary, modifier = Modifier.size(18.dp))
