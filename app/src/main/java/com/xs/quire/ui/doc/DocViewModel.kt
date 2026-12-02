@@ -336,14 +336,14 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openFind(initial: String = findQuery) {
         findOpen = true
-        setFindQuery(initial)
+        updateFind(initial)
     }
 
     fun closeFind() {
         findOpen = false
     }
 
-    fun setFindQuery(q: String) {
+    fun updateFind(q: String) {
         findQuery = q
         recomputeFind()
         findIndex = 0

@@ -422,7 +422,7 @@ private fun FindBar(vm: DocViewModel) {
         ) {
             Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(18.dp))
             BasicTextField(
-                value = vm.findQuery, onValueChange = vm::setFindQuery, singleLine = true,
+                value = vm.findQuery, onValueChange = vm::updateFind, singleLine = true,
                 textStyle = TextStyle(fontSize = 16.sp, color = c.text),
                 cursorBrush = SolidColor(c.accent),
                 modifier = Modifier.weight(1f).padding(start = 6.dp).focusRequester(fr),
