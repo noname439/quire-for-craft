@@ -76,7 +76,7 @@ import kotlinx.serialization.json.contentOrNull
 fun styleFor(n: Node): TextStyle {
     val c = Q.c
     val family = Q.body
-    val base = TextStyle(fontFamily = family, color = c.text, fontSize = dsp(15.5f), lineHeight = dsp(22.5f))
+    val base = TextStyle(fontFamily = family, color = c.text, fontSize = dsp(15.5f), lineHeight = dsp(24f))
     val st = when (n.textStyle) {
         "h1" -> base.copy(fontSize = dsp(25f), lineHeight = dsp(30f), fontWeight = FontWeight.Bold)
         "h2" -> base.copy(fontSize = dsp(20f), lineHeight = dsp(26f), fontWeight = FontWeight.Bold)
@@ -114,9 +114,11 @@ fun BlockRow(
     onSwipeLeft: (() -> Unit)? = null,
     onSwipeRight: (() -> Unit)? = null,
     onTapSelect: (() -> Unit)? = null,
+    /** Document revision: blocks are edited in place, so this tells Compose to redraw them. */
+    rev: Int = 0,
 ) {
     val c = Q.c
-    val topGap = when (n.textStyle) { "h1" -> 16.dp; "h2" -> 12.dp; "h3" -> 8.dp; "h4" -> 5.dp; else -> 0.dp }
+    val topGap = when (n.textStyle) { "h1" -> 20.dp; "h2" -> 16.dp; "h3" -> 12.dp; "h4" -> 8.dp; else -> 2.dp }
     val bg = when {
         selected -> c.accentSoft
         highlight -> c.accentSoft
@@ -210,6 +212,7 @@ fun BlockRow(
 }
 
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun QuoteWrap(n: Node, inner: @Composable () -> Unit) {
     if (!n.isQuote) { inner(); return }
     Row(Modifier.height(IntrinsicSize.Min)) {
@@ -226,6 +229,7 @@ private fun calloutColor(n: Node, c: QColors): Color {
 }
 
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun ListMarker(n: Node, number: Int, vm: DocViewModel?, style: TextStyle) {
     val c = Q.c
     val lineH = with(androidx.compose.ui.platform.LocalDensity.current) { style.lineHeight.toDp() }
@@ -249,6 +253,7 @@ private fun ListMarker(n: Node, number: Int, vm: DocViewModel?, style: TextStyle
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun TextBlock(
     n: Node, number: Int, editing: Boolean, vm: DocViewModel?,
     onLongPress: (Node) -> Unit, onBlockLink: (String) -> Unit, term: String?,
@@ -257,7 +262,7 @@ private fun TextBlock(
     val style = styleFor(n)
     val renderer = remember(c) { InlineRenderer(c, onBlockLink) }
     Row(Modifier.fillMaxWidth()) {
-        if (n.listStyle != null) ListMarker(n, number, vm, style)
+        if (n.listStyle != null) Box(Modifier.padding(top = 4.dp)) { ListMarker(n, number, vm, style) }
         if (editing && vm != null) {
             val fr = remember { FocusRequester() }
             BasicTextField(
@@ -266,7 +271,7 @@ private fun TextBlock(
                 textStyle = style,
                 cursorBrush = SolidColor(c.accent),
                 visualTransformation = remember(renderer) { MarkdownVisualTransformation(renderer) },
-                modifier = Modifier.weight(1f).focusRequester(fr).padding(vertical = 2.dp),
+                modifier = Modifier.weight(1f).focusRequester(fr).padding(vertical = 4.dp),
             )
             LaunchedEffect(n.id) { runCatching { fr.requestFocus() } }
         } else {
@@ -275,7 +280,7 @@ private fun TextBlock(
             Text(
                 text = if (body.isEmpty()) androidx.compose.ui.text.AnnotatedString(" ") else text,
                 style = style,
-                modifier = Modifier.weight(1f).heightIn(min = 25.dp).padding(vertical = 2.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 25.dp).padding(vertical = 4.dp)
                     .combinedClickable(
                         interactionSource = null, indication = null,
                         onClick = { vm?.focus(n) },
@@ -292,6 +297,7 @@ private fun TextBlock(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node) -> Unit, onLongPress: (Node) -> Unit, term: String?) {
     val c = Q.c
     val style = styleFor(n)
@@ -300,7 +306,7 @@ private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .combinedClickable(onClick = { onOpenPage(n) }, onLongClick = { onLongPress(n) })
-            .padding(vertical = 5.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (n.listStyle != null) Box(Modifier.align(Alignment.Top).padding(top = 6.dp)) { ListMarker(n, number, vm, style) }
@@ -313,7 +319,7 @@ private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node
             )
             if (preview.isNotBlank()) Text(
                 preview, fontSize = dsp(13.5f), lineHeight = dsp(18f), color = c.secondary, fontFamily = Q.body,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp),
             )
         }
     }
@@ -338,6 +344,7 @@ fun pagePreview(n: Node): String {
 
 /** Miniature of a page's first blocks, like the page icons in Craft. */
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 fun PageThumb(n: Node, vm: DocViewModel?, width: Int = 30, height: Int = 40) {
     val c = Q.c
     val ink = if (c.dark) Color(0xFF8E8E94) else Color(0xFF6E6E74)
@@ -402,6 +409,7 @@ fun PageThumb(n: Node, vm: DocViewModel?, width: Int = 30, height: Int = 40) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun CardBlock(n: Node, onOpenPage: (Node) -> Unit, onLongPress: (Node) -> Unit) {
     val c = Q.c
     val title = CraftMd.plain(CraftMd.parse(n).body).ifBlank { "Untitled" }
@@ -421,6 +429,7 @@ private fun CardBlock(n: Node, onOpenPage: (Node) -> Unit, onLongPress: (Node) -
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun ImageBlock(n: Node, vm: DocViewModel?, onImage: (String) -> Unit, onLongPress: (Node) -> Unit) {
     val local = vm?.mediaFor(n.url)
     val model: Any? = local ?: n.url
@@ -437,6 +446,7 @@ private fun ImageBlock(n: Node, vm: DocViewModel?, onImage: (String) -> Unit, on
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun CodeBlock(n: Node, onLongPress: (Node) -> Unit) {
     val c = Q.c
     val code = n.str("rawCode") ?: n.markdown.removePrefix("```").removeSuffix("```")
@@ -450,6 +460,7 @@ private fun CodeBlock(n: Node, onLongPress: (Node) -> Unit) {
 }
 
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun TableBlock(n: Node) {
     val c = Q.c
     val rows = (n.fields["rows"] as? JsonArray)?.map { r ->
@@ -478,6 +489,7 @@ private fun TableBlock(n: Node) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun LinkCard(n: Node, onLongPress: (Node) -> Unit) {
     val c = Q.c
     val ctx = LocalContext.current
@@ -500,6 +512,7 @@ private fun LinkCard(n: Node, onLongPress: (Node) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun FileRow(n: Node, onLongPress: (Node) -> Unit) {
     val c = Q.c
     val ctx = LocalContext.current
@@ -516,6 +529,7 @@ private fun FileRow(n: Node, onLongPress: (Node) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun Unsupported(n: Node, onLongPress: (Node) -> Unit) {
     val c = Q.c
     val label = when (n.type) {

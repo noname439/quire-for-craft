@@ -259,7 +259,6 @@ private fun PageView(
     var imageChooser by remember { mutableStateOf(false) }
     fun askImage(anchor: Node?) { imageAnchor = anchor; imageChooser = true }
     var bulkSheet by remember { mutableStateOf(false) }
-    var groupDialog by remember { mutableStateOf(false) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
 
     val blocks = page.children.toList()
@@ -362,6 +361,7 @@ private fun PageView(
                             onSwipeLeft = { if (b.id !in vm.selected) vm.startSelect(b) else vm.toggleSelect(b) },
                             onSwipeRight = if (b.isEditableText) ({ vm.setIndent(b, b.indent + 1) }) else null,
                             onTapSelect = { vm.toggleSelect(b) },
+                            rev = vm.version,
                         )
                     }
                     item(key = "tail") {
@@ -399,7 +399,7 @@ private fun PageView(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 singlePage = vm.selectedIn(page).singleOrNull()?.takeIf { it.isPage },
                 onStyle = { bulkSheet = true },
-                onGroup = { groupDialog = true },
+                onGroup = { vm.groupSelected(page) },
                 onUngroup = { sub -> vm.ungroup(page, sub) },
                 onIndent = { vm.bulkIndent(page, 1) },
                 onOutdent = { vm.bulkIndent(page, -1) },
@@ -452,25 +452,6 @@ private fun PageView(
         ModalBottomSheet(onDismissRequest = { bulkSheet = false }, containerColor = c.grouped) {
             BulkStyleSheet(vm, page)
         }
-    }
-
-    if (groupDialog) {
-        var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { groupDialog = false },
-            title = { Text("Group into sub-page") },
-            text = {
-                androidx.compose.material3.OutlinedTextField(name, { name = it }, singleLine = true,
-                    placeholder = { Text("Sub-page title") })
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    groupDialog = false
-                    vm.groupSelected(page, name.ifBlank { "Untitled" })
-                }) { Text("Group") }
-            },
-            dismissButton = { TextButton(onClick = { groupDialog = false }) { Text("Cancel") } },
-        )
     }
 
     if (confirmBulkDelete) {
@@ -685,6 +666,7 @@ private fun Tile(text: String?, icon: ImageVector?, label: String, tint: Color, 
 @Composable
 private fun BulkStyleSheet(vm: DocViewModel, page: Node) {
     val c = Q.c
+    @Suppress("UNUSED_VARIABLE") val rev = vm.version
     val sel = vm.selectedIn(page).filter { it.isEditableText }
     fun allHave(pred: (Node) -> Boolean) = sel.isNotEmpty() && sel.all(pred)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
@@ -942,6 +924,7 @@ private fun shareText(ctx: Context, text: String) {
 }
 
 @Composable
+@androidx.compose.runtime.NonRestartableComposable
 private fun TitleField(vm: DocViewModel, page: Node) {
     val c = Q.c
     val body = CraftMd.parse(page).body
@@ -1041,6 +1024,7 @@ private fun BarButton(icon: ImageVector, label: String, onClick: () -> Unit) {
 @Composable
 private fun StyleSheet(vm: DocViewModel, n: Node) {
     val c = Q.c
+    @Suppress("UNUSED_VARIABLE") val rev = vm.version
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
         Text("Text style", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

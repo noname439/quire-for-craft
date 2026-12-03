@@ -787,27 +787,33 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Group: moves the selected blocks into a new sub-page placed where the first one was.
-     * Craft's API has no "move into page", so the blocks are re-created inside the page and the
-     * originals removed (text and formatting are kept; links pointing at those exact blocks are not).
+     * Group, as in Craft: the first selected block becomes the title of a new sub-page and the
+     * other selected blocks go inside it. Craft's API has no "move into page", so the blocks are
+     * re-created inside the page and the originals removed (text and formatting are kept; links
+     * pointing at those exact blocks are not).
      */
-    fun groupSelected(page: Node, title: String = "Untitled"): String? {
+    fun groupSelected(page: Node): String? {
         val nodes = selectedIn(page)
         if (nodes.isEmpty()) return null
         checkpoint()
-        val first = nodes.first()
-        val idx = page.children.indexOfFirst { it.id == first.id }
-        val minIndent = nodes.minOf { it.indent }
+        val head = nodes.first()
+        val rest = nodes.drop(1)
+        val title = if (head.isEditableText) CraftMd.parse(head).body.ifBlank { "Untitled" } else "Untitled"
+        val idx = page.children.indexOfFirst { it.id == head.id }
         val newPage = Node(Node.newTempId(), buildJsonObject {
             put("type", "page"); put("textStyle", "page"); put("markdown", title)
         })
-        if (minIndent > 0) {
-            newPage.set("indentationLevel", JsonPrimitive(minIndent))
+        // The page keeps the heading's place in the list (bullet, indent).
+        if (head.isEditableText) {
+            head.listStyle?.let { newPage.setStr("listStyle", it) }
+            if (head.indent > 0) newPage.set("indentationLevel", JsonPrimitive(head.indent))
+            if (head.listStyle == "task") head.fields["taskInfo"]?.let { newPage.set("taskInfo", it) }
             newPage.setStr("markdown", CraftMd.build(newPage, title))
         }
         page.children.add(idx, newPage)
         insertRecorded(newPage)
-        for (n in nodes) {
+        val minIndent = rest.minOfOrNull { it.indent } ?: 0
+        for (n in rest) {
             val copy = copyTree(n)
             val lvl = n.indent - minIndent
             if (copy.isEditableText && lvl != n.indent) {
@@ -817,8 +823,14 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
             }
             newPage.children.add(copy)
             copy.walk { x, _ -> insertRecorded(x) }
-            delete(n)
         }
+        // A sub-page heading keeps what was already inside it.
+        if (head.isPage) for (child in head.children) {
+            val copy = copyTree(child)
+            newPage.children.add(copy)
+            copy.walk { x, _ -> insertRecorded(x) }
+        }
+        nodes.forEach { delete(it) }
         clearSelection()
         version++
         return newPage.id
