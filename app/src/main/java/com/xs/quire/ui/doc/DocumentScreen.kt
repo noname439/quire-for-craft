@@ -22,6 +22,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.FilterNone
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
@@ -113,6 +117,7 @@ import com.xs.quire.data.CraftMd
 import com.xs.quire.data.Node
 import com.xs.quire.ui.common.TopBar
 import com.xs.quire.ui.theme.Q
+import com.xs.quire.ui.theme.dsp
 import java.io.File
 
 /**
@@ -127,6 +132,9 @@ fun DocumentScreen(
     onBack: (() -> Unit)?,
     onShowBackups: (String) -> Unit,
     searchTerm: String? = null,
+    sidebarVisible: Boolean = true,
+    onToggleSidebar: (() -> Unit)? = null,
+    onOpenFolder: ((String) -> Unit)? = null,
 ) {
     val vm: DocViewModel = viewModel(key = "doc-$docId")
     LaunchedEffect(docId) { vm.load(docId) }
@@ -136,8 +144,9 @@ fun DocumentScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.flush() }
 
-    BackHandler(enabled = stack.size > 1 || vm.focusedId != null || vm.findOpen) {
+    BackHandler(enabled = stack.size > 1 || vm.focusedId != null || vm.findOpen || vm.selecting) {
         when {
+            vm.selecting -> vm.clearSelection()
             vm.focusedId != null -> vm.clearFocus()
             vm.findOpen -> vm.closeFind()
             else -> stack = stack.dropLast(1)
@@ -164,12 +173,22 @@ fun DocumentScreen(
     val pageId = stack.last()
     val page = vm.page(pageId) ?: root
     fun titleOf(n: Node?) = n?.let { CraftMd.plain(CraftMd.parse(it).body).ifBlank { "Untitled" } } ?: ""
-    val crumbs = if (stack.size == 1 && page.id == root.id) listOfNotNull(vm.folderName, titleOf(root))
-        else listOf(titleOf(vm.page(stack.getOrNull(stack.size - 2)) ?: root), titleOf(page))
+    // Path from the folder down to this page; every part can be tapped.
+    val path = remember(vm.version, page.id) { vm.pagePath(page.id) }
+    val crumbs = buildList {
+        vm.folderName?.let { name -> add(Crumb(name, folder = true) { vm.folderTarget?.let { onOpenFolder?.invoke(it) } }) }
+        path.forEachIndexed { i, id ->
+            add(Crumb(titleOf(vm.page(id))) {
+                if (i < path.lastIndex) { vm.clearFocus(); vm.clearSelection(); stack = path.take(i + 1) }
+            })
+        }
+    }
 
     PageView(
         vm = vm, page = page, version = version,
         crumbs = crumbs,
+        sidebarVisible = sidebarVisible,
+        onToggleSidebar = onToggleSidebar,
         onBack = if (stack.size > 1) ({ vm.clearFocus(); stack = stack.dropLast(1) }) else onBack,
         onOpenPage = { p -> vm.clearFocus(); stack = stack + p.id },
         flashBlock = flashBlock,
@@ -206,7 +225,9 @@ private fun PageView(
     vm: DocViewModel,
     page: Node,
     version: Int,
-    crumbs: List<String>,
+    crumbs: List<Crumb>,
+    sidebarVisible: Boolean,
+    onToggleSidebar: (() -> Unit)?,
     onBack: (() -> Unit)?,
     onOpenPage: (Node) -> Unit,
     flashBlock: String?,
@@ -237,6 +258,9 @@ private fun PageView(
     }
     var imageChooser by remember { mutableStateOf(false) }
     fun askImage(anchor: Node?) { imageAnchor = anchor; imageChooser = true }
+    var bulkSheet by remember { mutableStateOf(false) }
+    var groupDialog by remember { mutableStateOf(false) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
 
     val blocks = page.children.toList()
     // Number consecutive numbered items per indent level, as Craft does.
@@ -267,9 +291,15 @@ private fun PageView(
 
     Box(Modifier.fillMaxSize().background(c.page)) {
         Column(Modifier.fillMaxSize()) {
-            DocTopBar(
+            if (vm.selecting) SelectTopBar(
+                count = vm.selected.size,
+                onSelectAll = { vm.selectAll(page) },
+                onDone = { vm.clearSelection() },
+            ) else DocTopBar(
                 onBack = onBack,
                 crumbs = crumbs,
+                sidebarVisible = sidebarVisible,
+                onToggleSidebar = onToggleSidebar,
                 pending = doc?.hasLocalEdits == true,
                 problem = doc?.conflict == true || doc?.syncError != null,
                 onShare = { shareText(ctx, pageAsText(page)) },
@@ -327,6 +357,11 @@ private fun PageView(
                             onLongPress = { blockMenu = it },
                             onBlockLink = { url -> handleInternalLink(vm, url, onOpenPage, ctx) },
                             term = term,
+                            selected = b.id in vm.selected,
+                            selecting = vm.selecting,
+                            onSwipeLeft = { if (b.id !in vm.selected) vm.startSelect(b) else vm.toggleSelect(b) },
+                            onSwipeRight = if (b.isEditableText) ({ vm.setIndent(b, b.indent + 1) }) else null,
+                            onTapSelect = { vm.toggleSelect(b) },
                         )
                     }
                     item(key = "tail") {
@@ -359,8 +394,26 @@ private fun PageView(
             }
         }
 
+        if (vm.selecting) {
+            SelectToolbar(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                singlePage = vm.selectedIn(page).singleOrNull()?.takeIf { it.isPage },
+                onStyle = { bulkSheet = true },
+                onGroup = { groupDialog = true },
+                onUngroup = { sub -> vm.ungroup(page, sub) },
+                onIndent = { vm.bulkIndent(page, 1) },
+                onOutdent = { vm.bulkIndent(page, -1) },
+                onTodo = { vm.bulkList(page, "task") },
+                onCopy = { copyText(ctx, vm.selectedText(page)); android.widget.Toast.makeText(ctx, "Copied", android.widget.Toast.LENGTH_SHORT).show() },
+                onDelete = {
+                    if (vm.selectedIn(page).any { it.isPage || it.children.isNotEmpty() || it.type == "image" }) confirmBulkDelete = true
+                    else vm.bulkDelete(page)
+                },
+            )
+        }
+
         // Craft's floating bars at the bottom of a document.
-        if (vm.focusedId == null) {
+        if (vm.focusedId == null && !vm.selecting) {
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -393,6 +446,41 @@ private fun PageView(
                 }
             }
         }
+    }
+
+    if (bulkSheet) {
+        ModalBottomSheet(onDismissRequest = { bulkSheet = false }, containerColor = c.grouped) {
+            BulkStyleSheet(vm, page)
+        }
+    }
+
+    if (groupDialog) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { groupDialog = false },
+            title = { Text("Group into sub-page") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(name, { name = it }, singleLine = true,
+                    placeholder = { Text("Sub-page title") })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    groupDialog = false
+                    vm.groupSelected(page, name.ifBlank { "Untitled" })
+                }) { Text("Group") }
+            },
+            dismissButton = { TextButton(onClick = { groupDialog = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmBulkDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text("Delete ${vm.selected.size} blocks?") },
+            text = { Text("This includes sub-pages or images, and everything inside them. You can undo it.") },
+            confirmButton = { TextButton(onClick = { confirmBulkDelete = false; vm.bulkDelete(page) }) { Text("Delete", color = Color(0xFFE5484D)) } },
+            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
+        )
     }
 
     if (styleSheet) {
@@ -461,11 +549,16 @@ private fun PageView(
     viewer?.let { url -> ImageViewer(url) { viewer = null } }
 }
 
-/** Craft's document bar: back chevron, folder / page breadcrumb, share and the ⋯ menu. */
+/** One part of the path in the top bar. */
+data class Crumb(val label: String, val folder: Boolean = false, val onClick: () -> Unit)
+
+/** Craft's document bar: back chevron, a scrollable folder / page path, share and the ⋯ menu. */
 @Composable
 private fun DocTopBar(
     onBack: (() -> Unit)?,
-    crumbs: List<String>,
+    crumbs: List<Crumb>,
+    sidebarVisible: Boolean,
+    onToggleSidebar: (() -> Unit)?,
     pending: Boolean,
     problem: Boolean,
     onShare: () -> Unit,
@@ -474,21 +567,35 @@ private fun DocTopBar(
 ) {
     val c = Q.c
     val bar = if (c.dark) c.page else Color(0xFFF7F7F8)
+    val pathScroll = rememberScrollState()
+    LaunchedEffect(crumbs.size, crumbs.lastOrNull()?.label) { pathScroll.animateScrollTo(pathScroll.maxValue) }
     Column(Modifier.fillMaxWidth().background(bar)) {
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onToggleSidebar != null) IconButton(onClick = onToggleSidebar) {
+                Icon(Icons.Outlined.ViewSidebar, if (sidebarVisible) "Hide sidebar" else "Show sidebar",
+                    tint = if (sidebarVisible) c.accent else c.text, modifier = Modifier.size(23.dp))
+            }
             if (onBack != null) IconButton(onClick = onBack) {
                 Icon(Icons.Filled.ArrowBackIosNew, "Back", tint = c.text, modifier = Modifier.size(22.dp))
-            } else Spacer(Modifier.width(12.dp))
-            Row(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Folder, null, tint = c.secondary, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                crumbs.forEachIndexed { i, t ->
-                    if (i > 0) Text(" / ", color = c.secondary, fontSize = 16.sp)
-                    Text(t, color = c.secondary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false))
+            } else if (onToggleSidebar == null) Spacer(Modifier.width(12.dp))
+            // The path scrolls sideways; tap any part to go there.
+            Row(
+                Modifier.weight(1f).padding(horizontal = 4.dp).horizontalScroll(pathScroll),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                crumbs.forEachIndexed { i, cr ->
+                    if (i > 0) Text("/", color = c.tertiary, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 5.dp))
+                    Row(
+                        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = cr.onClick).padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (cr.folder) { Icon(Icons.Outlined.Folder, null, tint = c.secondary, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)) }
+                        Text(cr.label, color = if (i == crumbs.lastIndex) c.text else c.secondary, fontSize = 16.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
+                    }
                 }
             }
             SyncIcon(pending, problem)
@@ -503,6 +610,107 @@ private fun DocTopBar(
             }
         }
         HorizontalDivider(color = c.separator, thickness = 0.5.dp)
+    }
+}
+
+/** Bar shown while blocks are selected. */
+@Composable
+private fun SelectTopBar(count: Int, onSelectAll: () -> Unit, onDone: () -> Unit) {
+    val c = Q.c
+    Column(Modifier.fillMaxWidth().background(c.page)) {
+        Row(
+            Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onSelectAll) { Text("Select All", color = c.accent, fontSize = 16.sp) }
+            Text("$count selected", color = c.secondary, fontSize = 15.sp, modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("Done", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(c.accent).clickable(onClick = onDone)
+                    .padding(horizontal = 16.dp, vertical = 8.dp))
+        }
+        HorizontalDivider(color = c.separator, thickness = 0.5.dp)
+    }
+}
+
+/** Craft's coloured action tiles for selected blocks. */
+@Composable
+private fun SelectToolbar(
+    modifier: Modifier,
+    singlePage: Node?,
+    onStyle: () -> Unit,
+    onGroup: () -> Unit,
+    onUngroup: (Node) -> Unit,
+    onIndent: () -> Unit,
+    onOutdent: () -> Unit,
+    onTodo: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = Q.c
+    Row(
+        modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 12.dp)
+            .shadow(12.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp))
+            .background(if (c.dark) Color(0xFF2A2A2E) else Color.White)
+            .horizontalScroll(rememberScrollState()).padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Tile("Aa", null, "Style", Color(0xFF8E44EC), onStyle)
+        if (singlePage != null) Tile(null, Icons.Outlined.FilterNone, "Ungroup", Color(0xFF16A394)) { onUngroup(singlePage) }
+        else Tile(null, Icons.Outlined.FilterNone, "Group", Color(0xFF16A394), onGroup)
+        Tile(null, Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", Color(0xFF2F6BF5), onIndent)
+        Tile(null, Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", Color(0xFF2F6BF5), onOutdent)
+        Tile(null, Icons.Filled.CheckBox, "To-do", Color(0xFF2E9D4A), onTodo)
+        Tile(null, Icons.Outlined.ContentCopy, "Copy", Color(0xFF5B6B85), onCopy)
+        Tile(null, Icons.Outlined.Delete, "Delete", Color(0xFFE5484D), onDelete)
+    }
+}
+
+@Composable
+private fun Tile(text: String?, icon: ImageVector?, label: String, tint: Color, onClick: () -> Unit) {
+    val c = Q.c
+    Column(
+        Modifier.size(width = 68.dp, height = 60.dp).clip(RoundedCornerShape(14.dp))
+            .background(tint.copy(alpha = if (c.dark) 0.22f else 0.10f)).clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (text != null) Text(text, color = tint, fontSize = 21.sp, fontWeight = FontWeight.Medium)
+        if (icon != null) Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
+        Text(label, color = tint, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+/** "Aa" for selected blocks: one choice applies to all of them. */
+@Composable
+private fun BulkStyleSheet(vm: DocViewModel, page: Node) {
+    val c = Q.c
+    val sel = vm.selectedIn(page).filter { it.isEditableText }
+    fun allHave(pred: (Node) -> Boolean) = sel.isNotEmpty() && sel.all(pred)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
+        Text("${sel.size} block${if (sel.size == 1) "" else "s"}", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        Text("Text style", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("h1" to "Title", "h2" to "Subtitle", "h3" to "Heading", "h4" to "Strong", "body" to "Body", "caption" to "Caption")
+                .forEach { (k, label) ->
+                    Chip(label, allHave { (it.textStyle ?: "body") == k }, when (k) { "h1" -> 20; "h2" -> 18; "h3" -> 16; "caption" -> 12; else -> 15 },
+                        bold = k in setOf("h1", "h2", "h4")) { vm.bulkTextStyle(page, k) }
+                }
+        }
+        Text("List", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("None", allHave { it.listStyle == null }, 15) { vm.bulkList(page, null) }
+            Chip("•••", allHave { it.listStyle == "bullet" }, 17, bold = true) { vm.bulkList(page, "bullet") }
+            Chip("1 2 3", allHave { it.listStyle == "numbered" }, 15) { vm.bulkList(page, "numbered") }
+            Chip("☐ To-do", allHave { it.listStyle == "task" }, 15) { vm.bulkList(page, "task") }
+        }
+        Text("Block", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("▍Focus", allHave { it.isQuote }, 15) { vm.bulkDecoration(page, "quote") }
+            Chip("▢ Block", allHave { it.isCallout }, 15) { vm.bulkDecoration(page, "callout") }
+            Chip("→ Indent", false, 15) { vm.bulkIndent(page, 1) }
+            Chip("← Outdent", false, 15) { vm.bulkIndent(page, -1) }
+        }
     }
 }
 
@@ -742,11 +950,11 @@ private fun TitleField(vm: DocViewModel, page: Node) {
     BasicTextField(
         value = text,
         onValueChange = { v -> text = v.replace("\n", ""); vm.setTitle(page, text) },
-        textStyle = TextStyle(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = c.text, fontFamily = Q.body),
+        textStyle = TextStyle(fontSize = dsp(26f), lineHeight = dsp(32f), fontWeight = FontWeight.Bold, color = c.text, fontFamily = Q.body),
         cursorBrush = SolidColor(c.accent),
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         decorationBox = { inner ->
-            if (text.isEmpty()) Text("Untitled", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = c.tertiary)
+            if (text.isEmpty()) Text("Untitled", fontSize = dsp(26f), fontWeight = FontWeight.Bold, color = c.tertiary)
             inner()
         },
     )

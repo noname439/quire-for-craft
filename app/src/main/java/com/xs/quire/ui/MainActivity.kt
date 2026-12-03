@@ -30,6 +30,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -74,21 +77,35 @@ data class OpenDoc(val docId: String, val pageId: String? = null, val blockId: S
 fun QuireRoot() {
     val app = LocalContext.current.applicationContext as QuireApp
     var serif by remember { mutableStateOf(app.prefs.serifFont) }
+    var textScale by remember { mutableStateOf(app.prefs.textScale) }
     val apiBase by app.prefs.apiBaseFlow.collectAsState()
-    QuireTheme(serif = serif) {
+    QuireTheme(serif = serif, textScale = textScale) {
         if (apiBase == null) SetupScreen()
-        else MainLayout(serif) { serif = it; app.prefs.serifFont = it }
+        else MainLayout(
+            Appearance(serif, { serif = it; app.prefs.serifFont = it }, textScale, { textScale = it; app.prefs.textScale = it })
+        )
     }
 }
 
+/** Reading settings passed down to Settings. */
+data class Appearance(
+    val serif: Boolean,
+    val onSerif: (Boolean) -> Unit,
+    val textScale: Float,
+    val onTextScale: (Float) -> Unit,
+)
+
 @Composable
-private fun MainLayout(serif: Boolean, onSerif: (Boolean) -> Unit) {
+private fun MainLayout(look: Appearance) {
     val lib: LibraryViewModel = viewModel()
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // Unfolded Fold / tablets: library on the left, document on the right.
+        // Unfolded Fold / tablets: a sidebar for the library, the rest for the document.
         val wide = maxWidth >= 720.dp
+        val sidebarWidth = (maxWidth * 0.3f).coerceIn(280.dp, 360.dp)
         val nav = rememberNavController()
         var open by remember { mutableStateOf<OpenDoc?>(null) }
+        var sidebar by rememberSaveable { mutableStateOf(true) }
+        val shownWidth by animateDpAsState(if (sidebar || open == null) sidebarWidth else 0.dp, label = "sidebar")
 
         // Unfolding while a document is open moves it to the right-hand pane.
         androidx.compose.runtime.LaunchedEffect(wide) {
@@ -107,24 +124,31 @@ private fun MainLayout(serif: Boolean, onSerif: (Boolean) -> Unit) {
             if (wide) open = d
             else nav.navigate(docRoute(d))
         }
+        val openFolder: (String) -> Unit = { id ->
+            if (wide) sidebar = true
+            nav.navigate("folder/${Uri.encode(id)}")
+        }
 
         if (wide) {
             Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(380.dp).fillMaxHeight()) {
-                    LibraryNav(nav, lib, serif, onSerif, openDoc, wide = true)
+                Box(Modifier.width(shownWidth).fillMaxHeight().clipToBounds()) {
+                    Box(Modifier.requiredWidth(sidebarWidth).fillMaxHeight()) {
+                        LibraryNav(nav, lib, look, openDoc, openFolder)
+                    }
                 }
-                VerticalDivider(color = Q.c.separator)
+                if (shownWidth > 0.dp) VerticalDivider(color = Q.c.separator)
                 Box(Modifier.weight(1f).fillMaxHeight().background(Q.c.page)) {
                     val d = open
                     if (d == null) EmptyDetail()
                     else key(d.docId, d.nonce) {
                         DocumentScreen(d.docId, d.pageId, d.blockId, backLabel = null, onBack = null,
-                            onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}") }, searchTerm = d.term)
+                            onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}"); sidebar = true }, searchTerm = d.term,
+                            sidebarVisible = sidebar, onToggleSidebar = { sidebar = !sidebar }, onOpenFolder = openFolder)
                     }
                 }
             }
         } else {
-            LibraryNav(nav, lib, serif, onSerif, openDoc, wide = false)
+            LibraryNav(nav, lib, look, openDoc, openFolder)
         }
     }
 }
@@ -136,10 +160,9 @@ private fun docRoute(d: OpenDoc) =
 private fun LibraryNav(
     nav: NavHostController,
     lib: LibraryViewModel,
-    serif: Boolean,
-    onSerif: (Boolean) -> Unit,
+    look: Appearance,
     openDoc: (OpenDoc) -> Unit,
-    wide: Boolean,
+    openFolder: (String) -> Unit,
 ) {
     NavHost(nav, startDestination = "home") {
         composable("home") {
@@ -162,7 +185,7 @@ private fun LibraryNav(
             }
         }
         composable("settings") {
-            SettingsScreen(lib, serif, onSerif, onBack = { nav.popBackStack() }, onBackups = { nav.navigate("backups?doc=") })
+            SettingsScreen(lib, look, onBack = { nav.popBackStack() }, onBackups = { nav.navigate("backups?doc=") })
         }
         composable("backups?doc={doc}", arguments = listOf(navArgument("doc") { type = NavType.StringType; defaultValue = "" })) { e ->
             val doc = Uri.decode(e.arguments?.getString("doc") ?: "").ifBlank { null }
@@ -172,24 +195,22 @@ private fun LibraryNav(
             BackupViewer(lib, e.arguments?.getLong("id") ?: 0L, onBack = { nav.popBackStack() },
                 onOpenDoc = { openDoc(OpenDoc(it)) })
         }
-        run {
-            composable(
-                "doc/{id}?page={page}&block={block}&q={q}",
-                arguments = listOf(
-                    navArgument("id") { type = NavType.StringType },
-                    navArgument("page") { type = NavType.StringType; defaultValue = "" },
-                    navArgument("block") { type = NavType.StringType; defaultValue = "" },
-                    navArgument("q") { type = NavType.StringType; defaultValue = "" },
-                ),
-            ) { e ->
-                val id = Uri.decode(e.arguments?.getString("id") ?: "")
-                val page = Uri.decode(e.arguments?.getString("page") ?: "").ifBlank { null }
-                val block = Uri.decode(e.arguments?.getString("block") ?: "").ifBlank { null }
-                val q = Uri.decode(e.arguments?.getString("q") ?: "").ifBlank { null }
-                val fromSearch = nav.previousBackStackEntry?.destination?.route == "search"
-                DocumentScreen(id, page, block, backLabel = if (fromSearch) "Search" else "Back", onBack = { nav.popBackStack() },
-                    onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}") }, searchTerm = q)
-            }
+        composable(
+            "doc/{id}?page={page}&block={block}&q={q}",
+            arguments = listOf(
+                navArgument("id") { type = NavType.StringType },
+                navArgument("page") { type = NavType.StringType; defaultValue = "" },
+                navArgument("block") { type = NavType.StringType; defaultValue = "" },
+                navArgument("q") { type = NavType.StringType; defaultValue = "" },
+            ),
+        ) { e ->
+            val id = Uri.decode(e.arguments?.getString("id") ?: "")
+            val page = Uri.decode(e.arguments?.getString("page") ?: "").ifBlank { null }
+            val block = Uri.decode(e.arguments?.getString("block") ?: "").ifBlank { null }
+            val q = Uri.decode(e.arguments?.getString("q") ?: "").ifBlank { null }
+            DocumentScreen(id, page, block, backLabel = null, onBack = { nav.popBackStack() },
+                onShowBackups = { nav.navigate("backups?doc=${Uri.encode(it)}") }, searchTerm = q,
+                onOpenFolder = openFolder)
         }
     }
 }

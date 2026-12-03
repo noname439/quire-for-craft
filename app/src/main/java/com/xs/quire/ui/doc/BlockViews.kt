@@ -41,6 +41,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -61,6 +65,7 @@ import com.xs.quire.data.Node
 import com.xs.quire.ui.theme.Q
 import com.xs.quire.ui.theme.QColors
 import com.xs.quire.ui.theme.craftColor
+import com.xs.quire.ui.theme.dsp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -71,13 +76,13 @@ import kotlinx.serialization.json.contentOrNull
 fun styleFor(n: Node): TextStyle {
     val c = Q.c
     val family = Q.body
-    val base = TextStyle(fontFamily = family, color = c.text, fontSize = 17.sp, lineHeight = 25.sp)
+    val base = TextStyle(fontFamily = family, color = c.text, fontSize = dsp(15.5f), lineHeight = dsp(22.5f))
     val st = when (n.textStyle) {
-        "h1" -> base.copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
-        "h2" -> base.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
-        "h3" -> base.copy(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
-        "h4" -> base.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        "caption" -> base.copy(fontSize = 13.sp, lineHeight = 18.sp, color = c.secondary)
+        "h1" -> base.copy(fontSize = dsp(25f), lineHeight = dsp(30f), fontWeight = FontWeight.Bold)
+        "h2" -> base.copy(fontSize = dsp(20f), lineHeight = dsp(26f), fontWeight = FontWeight.Bold)
+        "h3" -> base.copy(fontSize = dsp(17.5f), lineHeight = dsp(23f), fontWeight = FontWeight.SemiBold)
+        "h4" -> base.copy(fontSize = dsp(15.5f), fontWeight = FontWeight.Bold)
+        "caption" -> base.copy(fontSize = dsp(12f), lineHeight = dsp(16.5f), color = c.secondary)
         else -> base
     }
     val custom = craftColor(if (c.dark) n.colorDark ?: n.color else n.color)
@@ -104,37 +109,102 @@ fun BlockRow(
     onLongPress: (Node) -> Unit,
     onBlockLink: (String) -> Unit,
     term: String? = null,
+    selected: Boolean = false,
+    selecting: Boolean = false,
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null,
+    onTapSelect: (() -> Unit)? = null,
 ) {
     val c = Q.c
-    val topGap = when (n.textStyle) { "h1" -> 18.dp; "h2" -> 14.dp; "h3" -> 10.dp; "h4" -> 6.dp; else -> 1.dp }
+    val topGap = when (n.textStyle) { "h1" -> 16.dp; "h2" -> 12.dp; "h3" -> 8.dp; "h4" -> 5.dp; else -> 0.dp }
     val bg = when {
+        selected -> c.accentSoft
         highlight -> c.accentSoft
         else -> Color.Transparent
     }
-    Box(
-        Modifier.fillMaxWidth().padding(top = topGap).clip(RoundedCornerShape(6.dp)).background(bg)
-            .padding(start = (n.indent * 26).dp)
-    ) {
-        val inner: @Composable () -> Unit = {
-            when (n.type) {
-                "text" -> TextBlock(n, number, editing, vm, onLongPress, onBlockLink, term)
-                "page" -> if (n.isCard) CardBlock(n, onOpenPage, onLongPress) else PageBlock(n, number, vm, onOpenPage, onLongPress, term)
-                "image" -> ImageBlock(n, vm, onImage, onLongPress)
-                "code" -> CodeBlock(n, onLongPress)
-                "line" -> HorizontalDivider(Modifier.padding(vertical = 12.dp).combinedClickable(onClick = {}, onLongClick = { onLongPress(n) }),
-                    color = c.separator, thickness = if (n.str("lineStyle") == "strong") 2.dp else 1.dp)
-                "table" -> TableBlock(n)
-                "richUrl" -> LinkCard(n, onLongPress)
-                "file" -> FileRow(n, onLongPress)
-                else -> Unsupported(n, onLongPress)
-            }
+
+    // Craft's gestures: swipe left to select, swipe right to indent. The row follows the finger
+    // and springs back.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val trigger = with(density) { 56.dp.toPx() }
+    val limit = with(density) { 96.dp.toPx() }
+    val offset = remember { androidx.compose.animation.core.Animatable(0f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val swipe = if (editing || (onSwipeLeft == null && onSwipeRight == null)) Modifier else Modifier.pointerInput(n.id, selecting) {
+        var crossed = false
+        detectHorizontalDragGestures(
+            onDragStart = { crossed = false },
+            onDragEnd = {
+                val o = offset.value
+                if (o <= -trigger) onSwipeLeft?.invoke() else if (o >= trigger) onSwipeRight?.invoke()
+                scope.launch { offset.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.65f, stiffness = 500f)) }
+            },
+            onDragCancel = { scope.launch { offset.animateTo(0f) } },
+            onHorizontalDrag = { change, amount ->
+                change.consume()
+                val next = (offset.value + amount * 0.7f).coerceIn(if (onSwipeLeft != null) -limit else 0f, if (onSwipeRight != null) limit else 0f)
+                if (!crossed && kotlin.math.abs(next) >= trigger) {
+                    crossed = true
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                }
+                scope.launch { offset.snapTo(next) }
+            },
+        )
+    }
+
+    Box(Modifier.fillMaxWidth().padding(top = topGap).then(swipe)) {
+        // What shows under the row while it's dragged.
+        val o = offset.value
+        if (o < -4f) Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+            val p = (-o / trigger).coerceIn(0f, 1f)
+            Box(Modifier.padding(end = 10.dp).size((14 + 8 * p).dp).clip(CircleShape)
+                .background(if (p >= 1f) c.accent else c.accent.copy(alpha = 0.35f)))
         }
-        when {
-            n.isCallout -> Box(
-                Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp))
-                    .background(calloutColor(n, c)).padding(horizontal = 14.dp, vertical = 10.dp)
-            ) { QuoteWrap(n, inner) }
-            else -> QuoteWrap(n, inner)
+        if (o > 4f) Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterStart) {
+            val p = (o / trigger).coerceIn(0f, 1f)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Indent",
+                tint = if (p >= 1f) c.accent else c.tertiary, modifier = Modifier.padding(start = 4.dp).size(26.dp))
+        }
+
+        Row(
+            Modifier.fillMaxWidth()
+                .offset { androidx.compose.ui.unit.IntOffset(offset.value.toInt(), 0) }
+                .clip(RoundedCornerShape(10.dp)).background(bg)
+                .padding(start = (n.indent * 22).dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                val inner: @Composable () -> Unit = {
+                    when (n.type) {
+                        "text" -> TextBlock(n, number, editing, vm, onLongPress, onBlockLink, term)
+                        "page" -> if (n.isCard) CardBlock(n, onOpenPage, onLongPress) else PageBlock(n, number, vm, onOpenPage, onLongPress, term)
+                        "image" -> ImageBlock(n, vm, onImage, onLongPress)
+                        "code" -> CodeBlock(n, onLongPress)
+                        "line" -> HorizontalDivider(Modifier.padding(vertical = 12.dp).combinedClickable(onClick = {}, onLongClick = { onLongPress(n) }),
+                            color = c.separator, thickness = if (n.str("lineStyle") == "strong") 2.dp else 1.dp)
+                        "table" -> TableBlock(n)
+                        "richUrl" -> LinkCard(n, onLongPress)
+                        "file" -> FileRow(n, onLongPress)
+                        else -> Unsupported(n, onLongPress)
+                    }
+                }
+                when {
+                    n.isCallout -> Box(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp))
+                            .background(calloutColor(n, c)).padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) { QuoteWrap(n, inner) }
+                    else -> QuoteWrap(n, inner)
+                }
+                // While selecting, a tap anywhere on the block adds or removes it.
+                if (selecting && onTapSelect != null) Box(
+                    Modifier.matchParentSize().clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null, onClick = onTapSelect,
+                    )
+                )
+            }
+            if (selected) Box(Modifier.padding(start = 8.dp, end = 8.dp).size(13.dp).clip(CircleShape).background(c.accent))
         }
     }
 }
@@ -159,16 +229,16 @@ private fun calloutColor(n: Node, c: QColors): Color {
 private fun ListMarker(n: Node, number: Int, vm: DocViewModel?, style: TextStyle) {
     val c = Q.c
     val lineH = with(androidx.compose.ui.platform.LocalDensity.current) { style.lineHeight.toDp() }
-    Box(Modifier.width(26.dp).height(lineH), contentAlignment = Alignment.CenterStart) {
+    Box(Modifier.width(22.dp).height(lineH), contentAlignment = Alignment.CenterStart) {
         when (n.listStyle) {
-            "bullet" -> Box(Modifier.padding(start = 6.dp).size(6.dp).clip(CircleShape).background(style.color.takeIf { it != Color.Unspecified } ?: c.text))
+            "bullet" -> Box(Modifier.padding(start = 6.dp).size(5.dp).clip(CircleShape).background(style.color.takeIf { it != Color.Unspecified } ?: c.text))
             "numbered" -> Text("$number.", style = style.copy(fontWeight = FontWeight.Medium), maxLines = 1)
             "task" -> {
                 val done = n.taskDone
                 Box(
-                    Modifier.size(20.dp).clip(RoundedCornerShape(6.dp))
+                    Modifier.size(17.dp).clip(RoundedCornerShape(5.dp))
                         .background(if (done) c.accent else Color.Transparent)
-                        .border(1.5.dp, if (done) c.accent else c.tertiary, RoundedCornerShape(6.dp))
+                        .border(1.5.dp, if (done) c.accent else c.tertiary, RoundedCornerShape(5.dp))
                         .clickable(enabled = vm != null) { vm?.toggleTask(n) },
                     contentAlignment = Alignment.Center,
                 ) { if (done) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp)) }
@@ -230,19 +300,19 @@ private fun PageBlock(n: Node, number: Int, vm: DocViewModel?, onOpenPage: (Node
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .combinedClickable(onClick = { onOpenPage(n) }, onLongClick = { onLongPress(n) })
-            .padding(vertical = 7.dp),
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (n.listStyle != null) Box(Modifier.align(Alignment.Top).padding(top = 6.dp)) { ListMarker(n, number, vm, style) }
         PageThumb(n, vm)
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(
                 androidx.compose.ui.text.AnnotatedString(title).withTerm(term, c.highlight),
                 style = style.copy(fontWeight = FontWeight.Medium, textDecoration = null),
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             if (preview.isNotBlank()) Text(
-                preview, fontSize = 15.sp, lineHeight = 20.sp, color = c.secondary, fontFamily = Q.body,
+                preview, fontSize = dsp(13.5f), lineHeight = dsp(18f), color = c.secondary, fontFamily = Q.body,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
             )
         }
@@ -268,7 +338,7 @@ fun pagePreview(n: Node): String {
 
 /** Miniature of a page's first blocks, like the page icons in Craft. */
 @Composable
-fun PageThumb(n: Node, vm: DocViewModel?, width: Int = 38, height: Int = 50) {
+fun PageThumb(n: Node, vm: DocViewModel?, width: Int = 30, height: Int = 40) {
     val c = Q.c
     val ink = if (c.dark) Color(0xFF8E8E94) else Color(0xFF6E6E74)
     val faint = if (c.dark) Color(0xFF5A5A60) else Color(0xFFC9C9CE)
@@ -278,9 +348,9 @@ fun PageThumb(n: Node, vm: DocViewModel?, width: Int = 38, height: Int = 50) {
             .clip(RoundedCornerShape(5.dp))
             .background(if (c.dark) Color(0xFF2A2A2E) else Color.White)
             .border(0.75.dp, c.separator, RoundedCornerShape(5.dp))
-            .padding(horizontal = 5.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 5.dp)
     ) {
-        Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)) {
+        Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.5.dp)) {
             var used = 0
             for (ch in n.children) {
                 if (used >= 7) break
@@ -343,8 +413,8 @@ private fun CardBlock(n: Node, onOpenPage: (Node) -> Unit, onLongPress: (Node) -
             .combinedClickable(onClick = { onOpenPage(n) }, onLongClick = { onLongPress(n) })
             .padding(16.dp)
     ) {
-        Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = c.text, fontFamily = Q.body)
-        if (preview.isNotBlank()) Text(preview, fontSize = 14.sp, color = c.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        Text(title, fontSize = dsp(16.5f), fontWeight = FontWeight.SemiBold, color = c.text, fontFamily = Q.body)
+        if (preview.isNotBlank()) Text(preview, fontSize = dsp(13f), color = c.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp), fontFamily = Q.body)
     }
 }
@@ -375,7 +445,7 @@ private fun CodeBlock(n: Node, onLongPress: (Node) -> Unit) {
             .combinedClickable(onClick = {}, onLongClick = { onLongPress(n) })
             .horizontalScroll(rememberScrollState()).padding(12.dp)
     ) {
-        Text(code, fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = c.text, lineHeight = 20.sp)
+        Text(code, fontFamily = FontFamily.Monospace, fontSize = dsp(13f), color = c.text, lineHeight = dsp(18.5f))
     }
 }
 
@@ -393,7 +463,7 @@ private fun TableBlock(n: Node) {
         rows.forEachIndexed { ri, row ->
             Row(Modifier.background(if (ri == 0) c.code else Color.Transparent)) {
                 row.forEach { cell ->
-                    Text(cell, fontSize = 14.sp, color = c.text, fontWeight = if (ri == 0) FontWeight.SemiBold else FontWeight.Normal,
+                    Text(cell, fontSize = dsp(13f), color = c.text, fontWeight = if (ri == 0) FontWeight.SemiBold else FontWeight.Normal,
                         modifier = Modifier.widthIn(min = 90.dp, max = 240.dp).padding(horizontal = 10.dp, vertical = 8.dp))
                 }
             }

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.FontDownload
+import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -163,7 +164,9 @@ private fun Step(n: Int, text: String) {
 }
 
 @Composable
-fun SettingsScreen(vm: LibraryViewModel, serif: Boolean, onSerif: (Boolean) -> Unit, onBack: () -> Unit, onBackups: () -> Unit) {
+fun SettingsScreen(vm: LibraryViewModel, look: com.xs.quire.ui.Appearance, onBack: () -> Unit, onBackups: () -> Unit) {
+    val serif = look.serif
+    val onSerif = look.onSerif
     val c = Q.c
     val app = LocalContext.current.applicationContext as QuireApp
     val scope = rememberCoroutineScope()
@@ -191,6 +194,20 @@ fun SettingsScreen(vm: LibraryViewModel, serif: Boolean, onSerif: (Boolean) -> U
             item { SectionHeader("Reading") }
             item {
                 Group {
+                    GroupRow("Text size", icon = Icons.Outlined.FormatSize, chevron = false,
+                        trailingContent = {
+                            Row(Modifier.clip(RoundedCornerShape(9.dp)).background(c.grouped).padding(2.dp)) {
+                                listOf(0.9f to "S", 1f to "M", 1.12f to "L").forEach { (v, label) ->
+                                    val sel = kotlin.math.abs(look.textScale - v) < 0.01f
+                                    Text(label, fontSize = 15.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = c.text,
+                                        modifier = Modifier.clip(RoundedCornerShape(7.dp))
+                                            .background(if (sel) c.card else Color.Transparent)
+                                            .clickable { look.onTextScale(v) }
+                                            .padding(horizontal = 14.dp, vertical = 5.dp))
+                                }
+                            }
+                        }) {}
                     GroupRow("Serif font", icon = Icons.Outlined.FontDownload, chevron = false, showDivider = false,
                         trailingContent = { Switch(serif, onCheckedChange = onSerif) }) { onSerif(!serif) }
                 }

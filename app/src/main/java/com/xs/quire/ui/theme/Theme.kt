@@ -70,6 +70,12 @@ private val Dark = QColors(
 
 val LocalQ = staticCompositionLocalOf { Light }
 val LocalSerif = staticCompositionLocalOf { false }
+/** Document text size multiplier from Settings (Small 0.9 / Default 1 / Large 1.12). */
+val LocalTextScale = staticCompositionLocalOf { 1f }
+
+/** Document font size that follows the Text size setting. */
+@Composable
+fun dsp(v: Float): androidx.compose.ui.unit.TextUnit = (v * LocalTextScale.current).sp
 
 object Q {
     val c: QColors @Composable get() = LocalQ.current
@@ -77,7 +83,7 @@ object Q {
 }
 
 @Composable
-fun QuireTheme(serif: Boolean = false, content: @Composable () -> Unit) {
+fun QuireTheme(serif: Boolean = false, textScale: Float = 1f, content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
     val q = if (dark) Dark else Light
     val scheme = if (dark) darkColorScheme(
@@ -92,7 +98,7 @@ fun QuireTheme(serif: Boolean = false, content: @Composable () -> Unit) {
         bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 21.sp),
         titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
     )
-    CompositionLocalProvider(LocalQ provides q, LocalSerif provides serif) {
+    CompositionLocalProvider(LocalQ provides q, LocalSerif provides serif, LocalTextScale provides textScale) {
         MaterialTheme(colorScheme = scheme, typography = type, content = content)
     }
 }

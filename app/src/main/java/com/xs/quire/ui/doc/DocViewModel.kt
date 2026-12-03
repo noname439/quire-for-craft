@@ -93,6 +93,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
             loaded = true
             version++
             repo.dao.markOpened(docId, System.currentTimeMillis())
+            folderTarget = repo.dao.doc(docId)?.let { d -> d.folderId ?: "@" + d.location }
             folderName = repo.dao.doc(docId)?.let { d ->
                 d.folderId?.let { fid -> repo.dao.folders().firstOrNull { it.id == fid }?.name } ?: when (d.location) {
                     "daily_notes" -> "Daily Notes"; "templates" -> "Templates"; else -> "Unsorted"
@@ -139,6 +140,10 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         if (path.firstOrNull() != r.id) path.add(0, r.id)
         return path
     }
+
+    /** Where the breadcrumb's folder opens (a folder id, or "@unsorted" etc.). */
+    var folderTarget by mutableStateOf<String?>(null)
+        private set
 
     /** Folder shown in the breadcrumb. */
     var folderName by mutableStateOf<String?>(null)
@@ -718,6 +723,130 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         val n = focusedNode() ?: return
         setIndent(n, n.indent + delta)
     }
+
+    // ================= Selecting blocks (swipe left, like Craft) =================
+
+    var selected by mutableStateOf<Set<String>>(emptySet())
+        private set
+    val selecting: Boolean get() = selected.isNotEmpty()
+
+    fun startSelect(n: Node) {
+        clearFocus()
+        selected = selected + n.id
+    }
+
+    fun toggleSelect(n: Node) {
+        selected = if (n.id in selected) selected - n.id else selected + n.id
+    }
+
+    fun selectAll(page: Node) { selected = page.children.map { it.id }.toSet() }
+
+    fun clearSelection() { selected = emptySet() }
+
+    /** Selected blocks of [page], in page order. */
+    fun selectedIn(page: Node): List<Node> = page.children.filter { it.id in selected }
+
+    /** Applies [change] to every selected text block as one undo step. */
+    private fun bulk(page: Node, change: (Node) -> Unit) {
+        val nodes = selectedIn(page).filter { it.isEditableText }
+        if (nodes.isEmpty()) return
+        checkpoint()
+        nodes.forEach(change)
+    }
+
+    fun bulkTextStyle(page: Node, style: String?) = bulk(page) { if (!it.isPage) setTextStyle(it, style) }
+
+    /** Lists: all selected become [list]; choosing the list they already all have removes it. */
+    fun bulkList(page: Node, list: String?) {
+        val nodes = selectedIn(page).filter { it.isEditableText }
+        val target = if (list != null && nodes.all { it.listStyle == list }) null else list
+        bulk(page) { setList(it, target) }
+    }
+
+    fun bulkIndent(page: Node, delta: Int) = bulk(page) { setIndent(it, it.indent + delta) }
+
+    fun bulkDecoration(page: Node, deco: String) {
+        val nodes = selectedIn(page).filter { it.isEditableText && !it.isPage }
+        val on = !nodes.all { deco in it.decorations }
+        bulk(page) { n ->
+            if (!n.isPage && (deco in n.decorations) != on) toggleDecoration(n, deco)
+        }
+    }
+
+    fun bulkDelete(page: Node) {
+        val nodes = selectedIn(page)
+        if (nodes.isEmpty()) return
+        checkpoint()
+        nodes.forEach { delete(it) }
+        clearSelection()
+    }
+
+    fun selectedText(page: Node): String = selectedIn(page).joinToString("\n") { b ->
+        "  ".repeat(b.indent) + when (b.listStyle) { "bullet" -> "• "; "task" -> if (b.taskDone) "☑ " else "☐ "; "numbered" -> "- "; else -> "" } +
+            CraftMd.plainBlock(b)
+    }
+
+    /**
+     * Group: moves the selected blocks into a new sub-page placed where the first one was.
+     * Craft's API has no "move into page", so the blocks are re-created inside the page and the
+     * originals removed (text and formatting are kept; links pointing at those exact blocks are not).
+     */
+    fun groupSelected(page: Node, title: String = "Untitled"): String? {
+        val nodes = selectedIn(page)
+        if (nodes.isEmpty()) return null
+        checkpoint()
+        val first = nodes.first()
+        val idx = page.children.indexOfFirst { it.id == first.id }
+        val minIndent = nodes.minOf { it.indent }
+        val newPage = Node(Node.newTempId(), buildJsonObject {
+            put("type", "page"); put("textStyle", "page"); put("markdown", title)
+        })
+        if (minIndent > 0) {
+            newPage.set("indentationLevel", JsonPrimitive(minIndent))
+            newPage.setStr("markdown", CraftMd.build(newPage, title))
+        }
+        page.children.add(idx, newPage)
+        insertRecorded(newPage)
+        for (n in nodes) {
+            val copy = copyTree(n)
+            val lvl = n.indent - minIndent
+            if (copy.isEditableText && lvl != n.indent) {
+                val body = CraftMd.parse(n).body
+                copy.set("indentationLevel", if (lvl == 0) null else JsonPrimitive(lvl))
+                copy.setStr("markdown", CraftMd.build(copy, body))
+            }
+            newPage.children.add(copy)
+            copy.walk { x, _ -> insertRecorded(x) }
+            delete(n)
+        }
+        clearSelection()
+        version++
+        return newPage.id
+    }
+
+    /** Ungroup: puts a sub-page's blocks back on this page, after where the sub-page was. */
+    fun ungroup(page: Node, sub: Node) {
+        if (!sub.isPage || page.children.none { it.id == sub.id }) return
+        checkpoint()
+        var at = page.children.indexOfFirst { it.id == sub.id }
+        for (child in sub.children.toList()) {
+            val copy = copyTree(child)
+            if (copy.isEditableText && sub.indent > 0) {
+                val body = CraftMd.parse(child).body
+                copy.set("indentationLevel", JsonPrimitive(child.indent + sub.indent))
+                copy.setStr("markdown", CraftMd.build(copy, body))
+            }
+            page.children.add(++at, copy)
+            copy.walk { x, _ -> insertRecorded(x) }
+        }
+        delete(sub)
+        clearSelection()
+        version++
+    }
+
+    /** Copy of a block (and what's inside it) with fresh local ids. */
+    private fun copyTree(n: Node): Node =
+        Node(Node.newTempId(), n.fields, n.children.map { copyTree(it) }.toMutableList())
 
     // ================= Conflict actions =================
 

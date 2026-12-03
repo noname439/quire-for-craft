@@ -45,6 +45,10 @@ class Prefs(ctx: Context) {
         get() = _lastSync.value
         set(v) { sp.edit().putLong("lastSync", v).apply(); _lastSync.value = v }
 
+    var textScale: Float
+        get() = sp.getFloat("textScale", 1f)
+        set(v) { sp.edit().putFloat("textScale", v).apply() }
+
     var serifFont: Boolean
         get() = sp.getBoolean("serif", false)
         set(v) { sp.edit().putBoolean("serif", v).apply() }
