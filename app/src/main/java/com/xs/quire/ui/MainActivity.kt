@@ -31,7 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -132,7 +132,8 @@ private fun MainLayout(look: Appearance) {
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(shownWidth).fillMaxHeight().clipToBounds()) {
-                    Box(Modifier.requiredWidth(sidebarWidth).fillMaxHeight()) {
+                    // Keep the sidebar its full width and let the edge slide over it, like iPadOS.
+                    Box(Modifier.wrapContentWidth(Alignment.End, unbounded = true).width(sidebarWidth).fillMaxHeight()) {
                         LibraryNav(nav, lib, look, openDoc, openFolder)
                     }
                 }
