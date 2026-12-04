@@ -261,7 +261,6 @@ private fun PageView(
     }
     var imageChooser by remember { mutableStateOf(false) }
     fun askImage(anchor: Node?) { imageAnchor = anchor; imageChooser = true }
-    var bulkSheet by remember { mutableStateOf(false) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
 
     val blocks = page.children.toList()
@@ -398,25 +397,28 @@ private fun PageView(
             }
         }
 
-        LaunchedEffect(vm.selecting) { if (!vm.selecting) bulkSheet = false }
         LaunchedEffect(vm.focusedId) { if (vm.focusedId == null) styleSheet = false }
-        if (vm.selecting && bulkSheet) {
-            // Craft's Aa panel: the page stays visible and every tap restyles the selection at once.
-            StylePanel(vm, targets = { vm.selectedIn(page) }, onClose = { bulkSheet = false }, floating = true,
-                modifier = Modifier.align(Alignment.BottomCenter))
-        } else if (vm.selecting) {
+        if (vm.selecting) {
+            val sel = vm.selectedIn(page)
+            val txt = sel.filter { it.isEditableText }
+            fun all(pred: (Node) -> Boolean) = txt.isNotEmpty() && txt.all(pred)
             SelectToolbar(
                 modifier = Modifier.align(Alignment.BottomCenter),
-                singlePage = vm.selectedIn(page).singleOrNull()?.takeIf { it.isPage },
-                onStyle = { bulkSheet = true },
+                singlePage = sel.singleOrNull()?.takeIf { it.isPage },
+                todo = all { it.listStyle == "task" },
+                bullets = all { it.listStyle == "bullet" },
+                numbers = all { it.listStyle == "numbered" },
+                canOutdent = txt.any { it.indent > 0 },
                 onGroup = { vm.groupSelected(page) },
                 onUngroup = { sub -> vm.ungroup(page, sub) },
-                onIndent = { vm.bulkIndent(page, 1) },
-                onOutdent = { vm.bulkIndent(page, -1) },
-                onTodo = { vm.bulkList(page, "task") },
+                onTodo = { vm.listNodes(vm.selectedIn(page), "task") },
+                onBullets = { vm.listNodes(vm.selectedIn(page), "bullet") },
+                onNumbers = { vm.listNodes(vm.selectedIn(page), "numbered") },
+                onOutdent = { vm.indentNodes(vm.selectedIn(page), -1) },
+                onIndent = { vm.indentNodes(vm.selectedIn(page), 1) },
                 onCopy = { copyText(ctx, vm.selectedText(page)); android.widget.Toast.makeText(ctx, "Copied", android.widget.Toast.LENGTH_SHORT).show() },
                 onDelete = {
-                    if (vm.selectedIn(page).any { it.isPage || it.children.isNotEmpty() || it.type == "image" }) confirmBulkDelete = true
+                    if (sel.any { it.isPage || it.children.isNotEmpty() || it.type == "image" }) confirmBulkDelete = true
                     else vm.bulkDelete(page)
                 },
             )
@@ -610,21 +612,27 @@ private fun SelectTopBar(count: Int, onSelectAll: () -> Unit, onDone: () -> Unit
     }
 }
 
-/** Craft's coloured action tiles for selected blocks. */
+/** Action tiles for selected blocks: Group first, then lists and indent, as one row. */
 @Composable
 private fun SelectToolbar(
     modifier: Modifier,
     singlePage: Node?,
-    onStyle: () -> Unit,
+    todo: Boolean,
+    bullets: Boolean,
+    numbers: Boolean,
+    canOutdent: Boolean,
     onGroup: () -> Unit,
     onUngroup: (Node) -> Unit,
-    onIndent: () -> Unit,
-    onOutdent: () -> Unit,
     onTodo: () -> Unit,
+    onBullets: () -> Unit,
+    onNumbers: () -> Unit,
+    onOutdent: () -> Unit,
+    onIndent: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val c = Q.c
+    val blue = Color(0xFF2F6BF5)
     Row(
         modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 12.dp)
             .shadow(12.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp))
@@ -632,29 +640,36 @@ private fun SelectToolbar(
             .horizontalScroll(rememberScrollState()).padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Tile("Aa", null, "Style", Color(0xFF8E44EC), onStyle)
         if (singlePage != null) Tile(null, Icons.Outlined.FilterNone, "Ungroup", Color(0xFF16A394)) { onUngroup(singlePage) }
-        else Tile(null, Icons.Outlined.FilterNone, "Group", Color(0xFF16A394), onGroup)
-        Tile(null, Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", Color(0xFF2F6BF5), onIndent)
-        Tile(null, Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", Color(0xFF2F6BF5), onOutdent)
-        Tile(null, Icons.Filled.CheckBox, "To-do", Color(0xFF2E9D4A), onTodo)
-        Tile(null, Icons.Outlined.ContentCopy, "Copy", Color(0xFF5B6B85), onCopy)
-        Tile(null, Icons.Outlined.Delete, "Delete", Color(0xFFE5484D), onDelete)
+        else Tile(null, Icons.Outlined.FilterNone, "Group", Color(0xFF16A394), onClick = onGroup)
+        Tile(null, Icons.Outlined.CheckBoxOutlineBlank, "To-do", Color(0xFF2E9D4A), active = todo, onClick = onTodo)
+        Tile(null, Icons.AutoMirrored.Filled.FormatListBulleted, "Bullets", blue, active = bullets, onClick = onBullets)
+        Tile(null, Icons.Filled.FormatListNumbered, "Numbers", blue, active = numbers, onClick = onNumbers)
+        Tile(null, Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", blue, enabled = canOutdent, onClick = onOutdent)
+        Tile(null, Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", blue, onClick = onIndent)
+        Tile(null, Icons.Outlined.ContentCopy, "Copy", Color(0xFF5B6B85), onClick = onCopy)
+        Tile(null, Icons.Outlined.Delete, "Delete", Color(0xFFE5484D), onClick = onDelete)
     }
 }
 
 @Composable
-private fun Tile(text: String?, icon: ImageVector?, label: String, tint: Color, onClick: () -> Unit) {
+private fun Tile(
+    text: String?, icon: ImageVector?, label: String, tint: Color,
+    active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit,
+) {
     val c = Q.c
+    val t = if (enabled) tint else c.tertiary
     Column(
-        Modifier.size(width = 68.dp, height = 60.dp).clip(RoundedCornerShape(14.dp))
-            .background(tint.copy(alpha = if (c.dark) 0.22f else 0.10f)).clickable(onClick = onClick),
+        Modifier.size(width = 62.dp, height = 60.dp).clip(RoundedCornerShape(14.dp))
+            .background(t.copy(alpha = if (active) (if (c.dark) 0.45f else 0.26f) else (if (c.dark) 0.20f else 0.09f)))
+            .clickable(enabled = enabled, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        if (text != null) Text(text, color = tint, fontSize = 21.sp, fontWeight = FontWeight.Medium)
-        if (icon != null) Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
-        Text(label, color = tint, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+        if (text != null) Text(text, color = t, fontSize = 21.sp, fontWeight = FontWeight.Medium)
+        if (icon != null) Icon(icon, null, tint = t, modifier = Modifier.size(24.dp))
+        Text(label, color = t, fontSize = 11.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(top = 2.dp))
     }
 }
 

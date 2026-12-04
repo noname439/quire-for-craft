@@ -131,24 +131,30 @@ fun BlockRow(
     // Craft's gestures: swipe left to select, swipe right to indent. The row follows the finger
     // and springs back.
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val trigger = with(density) { 56.dp.toPx() }
-    val limit = with(density) { 96.dp.toPx() }
+    // Easier than before: a short swipe (or a quick flick) is enough, like Craft on iOS.
+    val trigger = with(density) { 30.dp.toPx() }
+    val limit = with(density) { 90.dp.toPx() }
+    val flick = with(density) { 450.dp.toPx() } // px per second
     val offset = remember { androidx.compose.animation.core.Animatable(0f) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val swipe = if (editing || (onSwipeLeft == null && onSwipeRight == null)) Modifier else Modifier.pointerInput(n.id, selecting) {
         var crossed = false
+        val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
         detectHorizontalDragGestures(
-            onDragStart = { crossed = false },
+            onDragStart = { crossed = false; tracker.resetTracking() },
             onDragEnd = {
                 val o = offset.value
-                if (o <= -trigger) onSwipeLeft?.invoke() else if (o >= trigger) onSwipeRight?.invoke()
+                val v = tracker.calculateVelocity().x
+                if (o <= -trigger || (o < 0f && v <= -flick)) onSwipeLeft?.invoke()
+                else if (o >= trigger || (o > 0f && v >= flick)) onSwipeRight?.invoke()
                 scope.launch { offset.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.65f, stiffness = 500f)) }
             },
             onDragCancel = { scope.launch { offset.animateTo(0f) } },
             onHorizontalDrag = { change, amount ->
                 change.consume()
-                val next = (offset.value + amount * 0.7f).coerceIn(if (onSwipeLeft != null) -limit else 0f, if (onSwipeRight != null) limit else 0f)
+                tracker.addPosition(change.uptimeMillis, change.position)
+                val next = (offset.value + amount).coerceIn(if (onSwipeLeft != null) -limit else 0f, if (onSwipeRight != null) limit else 0f)
                 if (!crossed && kotlin.math.abs(next) >= trigger) {
                     crossed = true
                     haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
