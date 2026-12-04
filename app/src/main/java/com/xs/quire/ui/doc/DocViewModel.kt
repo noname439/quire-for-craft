@@ -746,6 +746,60 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
     /** Selected blocks of [page], in page order. */
     fun selectedIn(page: Node): List<Node> = page.children.filter { it.id in selected }
 
+    // ---- Styling a list of blocks (selection or the block being typed in), one undo step each ----
+
+    fun styleNodes(nodes: List<Node>, style: String?) {
+        val t = nodes.filter { it.isEditableText && !it.isPage }
+        if (t.isEmpty()) return
+        checkpoint(); t.forEach { setTextStyle(it, style) }
+    }
+
+    /** Choosing the list style the blocks already all have removes it, as in Craft. */
+    fun listNodes(nodes: List<Node>, list: String?) {
+        val t = nodes.filter { it.isEditableText }
+        if (t.isEmpty()) return
+        val target = if (list != null && t.all { it.listStyle == list }) null else list
+        checkpoint(); t.forEach { setList(it, target) }
+    }
+
+    fun indentNodes(nodes: List<Node>, delta: Int) {
+        val t = nodes.filter { it.isEditableText }
+        if (t.isEmpty()) return
+        checkpoint(); t.forEach { setIndent(it, it.indent + delta) }
+    }
+
+    fun decoNodes(nodes: List<Node>, deco: String) {
+        val t = nodes.filter { it.isEditableText && !it.isPage }
+        if (t.isEmpty()) return
+        val on = !t.all { deco in it.decorations }
+        checkpoint(); t.forEach { if ((deco in it.decorations) != on) toggleDecoration(it, deco) }
+    }
+
+    /** "Page": turns text blocks into sub-pages titled with their text (re-created in Craft). */
+    fun toPages(nodes: List<Node>) {
+        val t = nodes.filter { it.type == "text" }
+        if (t.isEmpty()) return
+        checkpoint()
+        clearFocus()
+        for (n in t) {
+            val parent = root?.parentOf(n.id) ?: continue
+            val idx = parent.children.indexOfFirst { it.id == n.id }
+            val body = CraftMd.parse(n).body.ifBlank { "Untitled" }
+            val p = Node(Node.newTempId(), buildJsonObject {
+                put("type", "page"); put("textStyle", "page"); put("markdown", body)
+            })
+            n.listStyle?.let { p.setStr("listStyle", it) }
+            if (n.indent > 0) p.set("indentationLevel", JsonPrimitive(n.indent))
+            if (n.listStyle == "task") n.fields["taskInfo"]?.let { p.set("taskInfo", it) }
+            p.setStr("markdown", CraftMd.build(p, body))
+            parent.children.add(idx, p)
+            insertRecorded(p)
+            delete(n)
+            if (n.id in selected) selected = selected - n.id + p.id
+        }
+        version++
+    }
+
     /** Applies [change] to every selected text block as one undo step. */
     private fun bulk(page: Node, change: (Node) -> Unit) {
         val nodes = selectedIn(page).filter { it.isEditableText }

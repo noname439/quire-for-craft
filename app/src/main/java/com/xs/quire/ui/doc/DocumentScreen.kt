@@ -22,6 +22,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.FilterNone
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -374,10 +377,11 @@ private fun PageView(
             }
 
             if (vm.focusedId != null) {
+                if (styleSheet) StylePanel(vm, targets = { listOfNotNull(vm.focusedNode()) }, onClose = { styleSheet = false }, floating = false)
                 EditorBar(
                     canUndo = vm.canUndo, canRedo = vm.canRedo,
                     onUndo = { vm.undo() }, onRedo = { vm.redo() },
-                    onStyle = { styleSheet = true },
+                    onStyle = { styleSheet = !styleSheet },
                     onIndent = { vm.indentFocused(1) },
                     onOutdent = { vm.indentFocused(-1) },
                     onBullet = { vm.focusedNode()?.let { vm.setList(it, if (it.listStyle == "bullet") null else "bullet") } },
@@ -394,7 +398,13 @@ private fun PageView(
             }
         }
 
-        if (vm.selecting) {
+        LaunchedEffect(vm.selecting) { if (!vm.selecting) bulkSheet = false }
+        LaunchedEffect(vm.focusedId) { if (vm.focusedId == null) styleSheet = false }
+        if (vm.selecting && bulkSheet) {
+            // Craft's Aa panel: the page stays visible and every tap restyles the selection at once.
+            StylePanel(vm, targets = { vm.selectedIn(page) }, onClose = { bulkSheet = false }, floating = true,
+                modifier = Modifier.align(Alignment.BottomCenter))
+        } else if (vm.selecting) {
             SelectToolbar(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 singlePage = vm.selectedIn(page).singleOrNull()?.takeIf { it.isPage },
@@ -448,12 +458,6 @@ private fun PageView(
         }
     }
 
-    if (bulkSheet) {
-        ModalBottomSheet(onDismissRequest = { bulkSheet = false }, containerColor = c.grouped) {
-            BulkStyleSheet(vm, page)
-        }
-    }
-
     if (confirmBulkDelete) {
         AlertDialog(
             onDismissRequest = { confirmBulkDelete = false },
@@ -462,14 +466,6 @@ private fun PageView(
             confirmButton = { TextButton(onClick = { confirmBulkDelete = false; vm.bulkDelete(page) }) { Text("Delete", color = Color(0xFFE5484D)) } },
             dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
         )
-    }
-
-    if (styleSheet) {
-        val n = vm.focusedNode()
-        if (n == null) styleSheet = false else
-        ModalBottomSheet(onDismissRequest = { styleSheet = false }, containerColor = c.grouped) {
-            StyleSheet(vm, n)
-        }
     }
 
     blockMenu?.let { n ->
@@ -659,40 +655,6 @@ private fun Tile(text: String?, icon: ImageVector?, label: String, tint: Color, 
         if (text != null) Text(text, color = tint, fontSize = 21.sp, fontWeight = FontWeight.Medium)
         if (icon != null) Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
         Text(label, color = tint, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-    }
-}
-
-/** "Aa" for selected blocks: one choice applies to all of them. */
-@Composable
-private fun BulkStyleSheet(vm: DocViewModel, page: Node) {
-    val c = Q.c
-    @Suppress("UNUSED_VARIABLE") val rev = vm.version
-    val sel = vm.selectedIn(page).filter { it.isEditableText }
-    fun allHave(pred: (Node) -> Boolean) = sel.isNotEmpty() && sel.all(pred)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
-        Text("${sel.size} block${if (sel.size == 1) "" else "s"}", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        Text("Text style", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("h1" to "Title", "h2" to "Subtitle", "h3" to "Heading", "h4" to "Strong", "body" to "Body", "caption" to "Caption")
-                .forEach { (k, label) ->
-                    Chip(label, allHave { (it.textStyle ?: "body") == k }, when (k) { "h1" -> 20; "h2" -> 18; "h3" -> 16; "caption" -> 12; else -> 15 },
-                        bold = k in setOf("h1", "h2", "h4")) { vm.bulkTextStyle(page, k) }
-                }
-        }
-        Text("List", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("None", allHave { it.listStyle == null }, 15) { vm.bulkList(page, null) }
-            Chip("•••", allHave { it.listStyle == "bullet" }, 17, bold = true) { vm.bulkList(page, "bullet") }
-            Chip("1 2 3", allHave { it.listStyle == "numbered" }, 15) { vm.bulkList(page, "numbered") }
-            Chip("☐ To-do", allHave { it.listStyle == "task" }, 15) { vm.bulkList(page, "task") }
-        }
-        Text("Block", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("▍Focus", allHave { it.isQuote }, 15) { vm.bulkDecoration(page, "quote") }
-            Chip("▢ Block", allHave { it.isCallout }, 15) { vm.bulkDecoration(page, "callout") }
-            Chip("→ Indent", false, 15) { vm.bulkIndent(page, 1) }
-            Chip("← Outdent", false, 15) { vm.bulkIndent(page, -1) }
-        }
     }
 }
 
@@ -1020,35 +982,92 @@ private fun BarButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     IconButton(onClick = onClick) { Icon(icon, label, tint = Q.c.text, modifier = Modifier.size(22.dp)) }
 }
 
-/** The "Aa" panel. */
+/**
+ * Craft's "Aa" style panel. It doesn't cover or dim the page: each tap restyles [targets]
+ * (the selected blocks, or the block being typed in) and the change shows right away.
+ */
 @Composable
-private fun StyleSheet(vm: DocViewModel, n: Node) {
+private fun StylePanel(
+    vm: DocViewModel,
+    targets: () -> List<Node>,
+    onClose: () -> Unit,
+    floating: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val c = Q.c
-    @Suppress("UNUSED_VARIABLE") val rev = vm.version
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
-        Text("Text style", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("h1" to "Title", "h2" to "Subtitle", "h3" to "Heading", "h4" to "Strong", "body" to "Body", "caption" to "Caption")
-                .forEach { (k, label) ->
-                    val selected = (n.textStyle ?: "body") == k
-                    Chip(label, selected, when (k) { "h1" -> 20; "h2" -> 18; "h3" -> 16; "caption" -> 12; else -> 15 },
-                        bold = k in setOf("h1", "h2", "h4")) { vm.setTextStyle(n, k) }
-                }
+    check(vm.version >= 0) // redraw whenever the blocks change
+    val text = targets().filter { it.isEditableText }
+    fun all(pred: (Node) -> Boolean) = text.isNotEmpty() && text.all(pred)
+    var more by remember { mutableStateOf(false) }
+    val panelBg = if (c.dark) Color(0xFF242428) else Color.White
+    val outer = if (floating) modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 10.dp)
+        .shadow(14.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp))
+        else modifier.fillMaxWidth().background(c.grouped).padding(horizontal = 8.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
+    Column(outer.background(panelBg).padding(horizontal = 10.dp, vertical = 6.dp)) {
+        // Handle: tap to close.
+        Box(Modifier.fillMaxWidth().height(16.dp).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(width = 34.dp, height = 4.dp).clip(CircleShape).background(c.tertiary))
         }
-        Text("List", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(null to "None", "bullet" to "• Bullet", "numbered" to "1. Numbered", "task" to "☐ To-do").forEach { (k, label) ->
-                Chip(label, n.listStyle == k, 15) { vm.setList(n, k) }
-            }
+        PanelRow {
+            PanelSeg("Heading", all { it.textStyle == "h3" }) { vm.styleNodes(targets(), "h3") }
+            PanelSeg("Body", all { !it.isPage && (it.textStyle == null || it.textStyle == "body") }) { vm.styleNodes(targets(), "body") }
+            PanelSeg("Page", all { it.isPage }, icon = Icons.Outlined.Description) { vm.toPages(targets()) }
+            PanelSeg("More…", more) { more = !more }
         }
-        Text("Block", color = c.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("▍Focus", n.isQuote, 15) { vm.toggleDecoration(n, "quote") }
-            Chip("▢ Block", n.isCallout, 15) { vm.toggleDecoration(n, "callout") }
-            Chip("→ Indent", false, 15) { vm.setIndent(n, n.indent + 1) }
-            Chip("← Outdent", false, 15) { vm.setIndent(n, n.indent - 1) }
+        if (more) PanelRow {
+            PanelSeg("Title", all { it.textStyle == "h1" }) { vm.styleNodes(targets(), "h1") }
+            PanelSeg("Subtitle", all { it.textStyle == "h2" }) { vm.styleNodes(targets(), "h2") }
+            PanelSeg("Strong", all { it.textStyle == "h4" }) { vm.styleNodes(targets(), "h4") }
+            PanelSeg("Caption", all { it.textStyle == "caption" }) { vm.styleNodes(targets(), "caption") }
+        }
+        PanelRow {
+            PanelIcon(Icons.Outlined.CheckBoxOutlineBlank, "To-do", all { it.listStyle == "task" }) { vm.listNodes(targets(), "task") }
+            PanelIcon(Icons.AutoMirrored.Filled.FormatListBulleted, "Bullets", all { it.listStyle == "bullet" }) { vm.listNodes(targets(), "bullet") }
+            PanelIcon(Icons.Filled.FormatListNumbered, "Numbers", all { it.listStyle == "numbered" }) { vm.listNodes(targets(), "numbered") }
+            PanelIcon(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", false, enabled = text.any { it.indent > 0 }) { vm.indentNodes(targets(), -1) }
+            PanelIcon(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", false) { vm.indentNodes(targets(), 1) }
+        }
+        PanelRow {
+            PanelSeg("▍ Focus", all { it.isQuote }) { vm.decoNodes(targets(), "quote") }
+            PanelSeg("Block", all { it.isCallout }) { vm.decoNodes(targets(), "callout") }
         }
     }
+}
+
+@Composable
+private fun PanelRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.PanelSeg(
+    label: String, selected: Boolean, icon: ImageVector? = null, onClick: () -> Unit,
+) {
+    val c = Q.c
+    val selBg = if (c.dark) Color(0xFF3A3A40) else Color(0xFFE7E8EE)
+    Row(
+        Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (selected) selBg else Color.Transparent).clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) { Icon(icon, null, tint = c.text, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(4.dp)) }
+        Text(label, color = c.text, fontSize = 15.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.PanelIcon(
+    icon: ImageVector, label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit,
+) {
+    val c = Q.c
+    val selBg = if (c.dark) Color(0xFF3A3A40) else Color(0xFFE7E8EE)
+    Box(
+        Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (selected) selBg else Color.Transparent).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = if (enabled) c.text else c.tertiary, modifier = Modifier.size(22.dp)) }
 }
 
 @Composable

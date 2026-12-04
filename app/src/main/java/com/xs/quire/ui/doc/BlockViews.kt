@@ -98,6 +98,8 @@ fun styleFor(n: Node): TextStyle {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+// Never skipped: blocks are edited in place, so Compose can't tell from the arguments that one changed.
+@androidx.compose.runtime.NonRestartableComposable
 fun BlockRow(
     n: Node,
     number: Int,
@@ -118,6 +120,7 @@ fun BlockRow(
     rev: Int = 0,
 ) {
     val c = Q.c
+    check(rev >= 0)
     val topGap = when (n.textStyle) { "h1" -> 20.dp; "h2" -> 16.dp; "h3" -> 12.dp; "h4" -> 8.dp; else -> 2.dp }
     val bg = when {
         selected -> c.accentSoft
