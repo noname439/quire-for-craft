@@ -76,13 +76,15 @@ import kotlinx.serialization.json.contentOrNull
 fun styleFor(n: Node): TextStyle {
     val c = Q.c
     val family = Q.body
-    val base = TextStyle(fontFamily = family, color = c.text, fontSize = dsp(15.5f), lineHeight = dsp(24f))
+    // Lines inside one block sit closer together than separate blocks, so it's clear where a
+    // block ends (Craft does the same).
+    val base = TextStyle(fontFamily = family, color = c.text, fontSize = dsp(15.5f), lineHeight = dsp(21f))
     val st = when (n.textStyle) {
         "h1" -> base.copy(fontSize = dsp(25f), lineHeight = dsp(30f), fontWeight = FontWeight.Bold)
-        "h2" -> base.copy(fontSize = dsp(20f), lineHeight = dsp(26f), fontWeight = FontWeight.Bold)
-        "h3" -> base.copy(fontSize = dsp(17.5f), lineHeight = dsp(23f), fontWeight = FontWeight.SemiBold)
+        "h2" -> base.copy(fontSize = dsp(20f), lineHeight = dsp(25f), fontWeight = FontWeight.Bold)
+        "h3" -> base.copy(fontSize = dsp(17.5f), lineHeight = dsp(22f), fontWeight = FontWeight.SemiBold)
         "h4" -> base.copy(fontSize = dsp(15.5f), fontWeight = FontWeight.Bold)
-        "caption" -> base.copy(fontSize = dsp(12f), lineHeight = dsp(16.5f), color = c.secondary)
+        "caption" -> base.copy(fontSize = dsp(12f), lineHeight = dsp(16f), color = c.secondary)
         else -> base
     }
     val custom = craftColor(if (c.dark) n.colorDark ?: n.color else n.color)
@@ -121,7 +123,7 @@ fun BlockRow(
 ) {
     val c = Q.c
     check(rev >= 0)
-    val topGap = when (n.textStyle) { "h1" -> 20.dp; "h2" -> 16.dp; "h3" -> 12.dp; "h4" -> 8.dp; else -> 2.dp }
+    val topGap = when (n.textStyle) { "h1" -> 22.dp; "h2" -> 18.dp; "h3" -> 14.dp; "h4" -> 10.dp; else -> 3.dp }
     val bg = when {
         selected -> c.accentSoft
         highlight -> c.accentSoft
@@ -271,7 +273,7 @@ private fun TextBlock(
     val style = styleFor(n)
     val renderer = remember(c) { InlineRenderer(c, onBlockLink) }
     Row(Modifier.fillMaxWidth()) {
-        if (n.listStyle != null) Box(Modifier.padding(top = 4.dp)) { ListMarker(n, number, vm, style) }
+        if (n.listStyle != null) Box(Modifier.padding(top = 6.dp)) { ListMarker(n, number, vm, style) }
         if (editing && vm != null) {
             val fr = remember { FocusRequester() }
             BasicTextField(
@@ -280,7 +282,7 @@ private fun TextBlock(
                 textStyle = style,
                 cursorBrush = SolidColor(c.accent),
                 visualTransformation = remember(renderer) { MarkdownVisualTransformation(renderer) },
-                modifier = Modifier.weight(1f).focusRequester(fr).padding(vertical = 4.dp),
+                modifier = Modifier.weight(1f).focusRequester(fr).padding(vertical = 6.dp),
             )
             LaunchedEffect(n.id) { runCatching { fr.requestFocus() } }
         } else {
@@ -289,7 +291,7 @@ private fun TextBlock(
             Text(
                 text = if (body.isEmpty()) androidx.compose.ui.text.AnnotatedString(" ") else text,
                 style = style,
-                modifier = Modifier.weight(1f).heightIn(min = 25.dp).padding(vertical = 4.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 25.dp).padding(vertical = 6.dp)
                     .combinedClickable(
                         interactionSource = null, indication = null,
                         onClick = { vm?.focus(n) },

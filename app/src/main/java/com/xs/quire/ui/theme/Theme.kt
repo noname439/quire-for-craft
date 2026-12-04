@@ -37,38 +37,44 @@ data class QColors(
 private val Light = QColors(
     dark = false,
     page = Color(0xFFFFFFFF),
-    grouped = Color(0xFFF2F2F7),
+    grouped = Color(0xFFF4F5F9),
     card = Color(0xFFFFFFFF),
-    text = Color(0xFF1C1C1E),
-    secondary = Color(0xFF8A8A8F),
-    tertiary = Color(0xFFC4C4C8),
-    separator = Color(0xFFE3E3E8),
-    accent = Color(0xFF2F6BF5),
-    accentSoft = Color(0xFFE7EEFF),
-    callout = Color(0xFFF1F3F7),
-    code = Color(0xFFF4F4F6),
+    text = Color(0xFF1B1C22),
+    secondary = Color(0xFF8E9099),
+    tertiary = Color(0xFFC3C5CC),
+    separator = Color(0xFFE9EAEF),
+    // Craft's brand blue: a slightly violet "velvet" blue.
+    accent = Color(0xFF3555FF),
+    accentSoft = Color(0xFFEEF1FF),
+    callout = Color(0xFFF3F4F8),
+    code = Color(0xFFF4F5F8),
     warning = Color(0xFFE5872B),
     highlight = Color(0xFFFFF0A8),
 )
 
 private val Dark = QColors(
     dark = true,
-    page = Color(0xFF1A1A1C),
-    grouped = Color(0xFF000000),
-    card = Color(0xFF1C1C1E),
-    text = Color(0xFFF2F2F5),
-    secondary = Color(0xFF9A9AA0),
-    tertiary = Color(0xFF55555B),
-    separator = Color(0xFF2E2E32),
-    accent = Color(0xFF5B8CFF),
-    accentSoft = Color(0xFF1E2A47),
-    callout = Color(0xFF26272B),
-    code = Color(0xFF242428),
+    page = Color(0xFF17181C),
+    grouped = Color(0xFF0E0F12),
+    card = Color(0xFF1E1F24),
+    text = Color(0xFFEFF0F4),
+    secondary = Color(0xFF9A9CA6),
+    tertiary = Color(0xFF555761),
+    separator = Color(0xFF2C2D33),
+    accent = Color(0xFF7088FF),
+    accentSoft = Color(0xFF222A4D),
+    callout = Color(0xFF24252B),
+    code = Color(0xFF22232A),
     warning = Color(0xFFF0A050),
     highlight = Color(0xFF6B5A12),
 )
 
 val LocalQ = staticCompositionLocalOf { Light }
+
+/** Lavender-blue fill for a chosen option (Craft's selected style button). */
+val QColors.chosen: Color get() = if (dark) Color(0xFF2E3866) else Color(0xFFD9E0FF)
+/** Light grey-blue toolbar background. */
+val QColors.bar: Color get() = if (dark) page else Color(0xFFFBFCFF)
 val LocalSerif = staticCompositionLocalOf { false }
 /** Document text size multiplier from Settings (Small 0.9 / Default 1 / Large 1.12). */
 val LocalTextScale = staticCompositionLocalOf { 1f }

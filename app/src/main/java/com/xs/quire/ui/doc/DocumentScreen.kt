@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.FilterNone
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.ui.draw.shadow
@@ -120,6 +121,8 @@ import com.xs.quire.data.CraftMd
 import com.xs.quire.data.Node
 import com.xs.quire.ui.common.TopBar
 import com.xs.quire.ui.theme.Q
+import com.xs.quire.ui.theme.bar
+import com.xs.quire.ui.theme.chosen
 import com.xs.quire.ui.theme.dsp
 import java.io.File
 
@@ -416,6 +419,13 @@ private fun PageView(
                 onNumbers = { vm.listNodes(vm.selectedIn(page), "numbered") },
                 onOutdent = { vm.indentNodes(vm.selectedIn(page), -1) },
                 onIndent = { vm.indentNodes(vm.selectedIn(page), 1) },
+                onCut = {
+                    // Copies the text, then removes the blocks (asking first for sub-pages and images).
+                    copyText(ctx, vm.selectedText(page))
+                    android.widget.Toast.makeText(ctx, "Cut", android.widget.Toast.LENGTH_SHORT).show()
+                    if (sel.any { it.isPage || it.children.isNotEmpty() || it.type == "image" }) confirmBulkDelete = true
+                    else vm.bulkDelete(page)
+                },
                 onCopy = { copyText(ctx, vm.selectedText(page)); android.widget.Toast.makeText(ctx, "Copied", android.widget.Toast.LENGTH_SHORT).show() },
                 onDelete = {
                     if (sel.any { it.isPage || it.children.isNotEmpty() || it.type == "image" }) confirmBulkDelete = true
@@ -545,7 +555,7 @@ private fun DocTopBar(
     menu: @Composable () -> Unit,
 ) {
     val c = Q.c
-    val bar = if (c.dark) c.page else Color(0xFFF7F7F8)
+    val bar = c.bar
     val pathScroll = rememberScrollState()
     LaunchedEffect(crumbs.size, crumbs.lastOrNull()?.label) { pathScroll.animateScrollTo(pathScroll.maxValue) }
     Column(Modifier.fillMaxWidth().background(bar)) {
@@ -628,11 +638,12 @@ private fun SelectToolbar(
     onNumbers: () -> Unit,
     onOutdent: () -> Unit,
     onIndent: () -> Unit,
+    onCut: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val c = Q.c
-    val blue = Color(0xFF2F6BF5)
+    val blue = c.accent
     Row(
         modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 12.dp)
             .shadow(12.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp))
@@ -642,11 +653,12 @@ private fun SelectToolbar(
     ) {
         if (singlePage != null) Tile(null, Icons.Outlined.FilterNone, "Ungroup", Color(0xFF16A394)) { onUngroup(singlePage) }
         else Tile(null, Icons.Outlined.FilterNone, "Group", Color(0xFF16A394), onClick = onGroup)
-        Tile(null, Icons.Outlined.CheckBoxOutlineBlank, "To-do", Color(0xFF2E9D4A), active = todo, onClick = onTodo)
         Tile(null, Icons.AutoMirrored.Filled.FormatListBulleted, "Bullets", blue, active = bullets, onClick = onBullets)
         Tile(null, Icons.Filled.FormatListNumbered, "Numbers", blue, active = numbers, onClick = onNumbers)
         Tile(null, Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", blue, enabled = canOutdent, onClick = onOutdent)
         Tile(null, Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", blue, onClick = onIndent)
+        Tile(null, Icons.Outlined.CheckBoxOutlineBlank, "To-do", Color(0xFF2E9D4A), active = todo, onClick = onTodo)
+        Tile(null, Icons.Outlined.ContentCut, "Cut", Color(0xFF5B6B85), onClick = onCut)
         Tile(null, Icons.Outlined.ContentCopy, "Copy", Color(0xFF5B6B85), onClick = onCopy)
         Tile(null, Icons.Outlined.Delete, "Delete", Color(0xFFE5484D), onClick = onDelete)
     }
@@ -1061,7 +1073,7 @@ private fun androidx.compose.foundation.layout.RowScope.PanelSeg(
     label: String, selected: Boolean, icon: ImageVector? = null, onClick: () -> Unit,
 ) {
     val c = Q.c
-    val selBg = if (c.dark) Color(0xFF3A3A40) else Color(0xFFE7E8EE)
+    val selBg = c.chosen
     Row(
         Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
             .background(if (selected) selBg else Color.Transparent).clickable(onClick = onClick),
@@ -1077,7 +1089,7 @@ private fun androidx.compose.foundation.layout.RowScope.PanelIcon(
     icon: ImageVector, label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit,
 ) {
     val c = Q.c
-    val selBg = if (c.dark) Color(0xFF3A3A40) else Color(0xFFE7E8EE)
+    val selBg = c.chosen
     Box(
         Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
             .background(if (selected) selBg else Color.Transparent).clickable(enabled = enabled, onClick = onClick),
