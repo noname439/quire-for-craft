@@ -71,6 +71,8 @@ import com.xs.quire.ui.common.TopBar
 import com.xs.quire.ui.common.agoText
 import com.xs.quire.ui.common.friendlyDate
 import com.xs.quire.ui.theme.Q
+import com.xs.quire.ui.theme.wash
+import com.xs.quire.ui.theme.velvet
 import kotlinx.coroutines.launch
 
 /** Built-in places, shown as "folders" with fixed ids. */
@@ -105,7 +107,7 @@ fun HomeScreen(
     val recent = docs.filter { it.lastOpenedAt > 0 }.sortedByDescending { it.lastOpenedAt }.take(5)
     val problems = docs.filter { it.conflict || it.syncError != null }
 
-    Box(Modifier.fillMaxSize().background(c.grouped)) {
+    Box(Modifier.fillMaxSize().background(c.wash)) {
         PullToRefreshBox(isRefreshing = sync.running, onRefresh = { vm.syncNow() }, modifier = Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 140.dp)) {
                 item {
@@ -208,7 +210,7 @@ fun SearchPill(onClick: () -> Unit) {
     val c = Q.c
     Row(
         Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(10.dp))
-            .background(if (c.dark) c.card else Color(0xFFE4E4EA)).clickable(onClick = onClick).padding(horizontal = 10.dp),
+            .background(if (c.dark) c.card else Color.White.copy(alpha = 0.85f)).clickable(onClick = onClick).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(20.dp))
@@ -221,7 +223,7 @@ fun NewDocButton(modifier: Modifier, onClick: () -> Unit) {
     val c = Q.c
     Box(
         modifier.navigationBarsPadding().padding(22.dp).size(58.dp).shadow(8.dp, CircleShape).clip(CircleShape)
-            .background(c.accent).clickable(onClick = onClick),
+            .background(c.velvet).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(Icons.Filled.Add, "New document", tint = Color.White, modifier = Modifier.size(28.dp)) }
 }
@@ -266,7 +268,7 @@ fun FolderScreen(
     }.let { l -> if (folderId == Places.DAILY) l else l.sortedByDescending { it.serverModifiedAt ?: "9" } }
     val canCreate = folderId == Places.UNSORTED || folderId == Places.ALL || folder != null
 
-    Box(Modifier.fillMaxSize().background(c.grouped)) {
+    Box(Modifier.fillMaxSize().background(c.wash)) {
         Column(Modifier.fillMaxSize()) {
             TopBar("Home", onBack)
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 140.dp)) {
@@ -329,11 +331,11 @@ fun SearchScreen(vm: LibraryViewModel, onBack: () -> Unit, onHit: (docId: String
     // Only pop the keyboard for a fresh search, not when coming back to the results.
     androidx.compose.runtime.LaunchedEffect(Unit) { if (vm.query.value.isBlank()) runCatching { fr.requestFocus() } }
 
-    Column(Modifier.fillMaxSize().background(c.grouped)) {
+    Column(Modifier.fillMaxSize().background(c.wash)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
-                    .background(if (c.dark) c.card else Color(0xFFE4E4EA)).padding(horizontal = 10.dp),
+                    .background(if (c.dark) c.card else Color.White.copy(alpha = 0.85f)).padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(20.dp))

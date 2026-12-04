@@ -121,6 +121,9 @@ import com.xs.quire.data.CraftMd
 import com.xs.quire.data.Node
 import com.xs.quire.ui.common.TopBar
 import com.xs.quire.ui.theme.Q
+import com.xs.quire.ui.theme.blush
+import com.xs.quire.ui.theme.skyWash
+import com.xs.quire.ui.theme.rose
 import com.xs.quire.ui.theme.bar
 import com.xs.quire.ui.theme.chosen
 import com.xs.quire.ui.theme.dsp
@@ -555,10 +558,12 @@ private fun DocTopBar(
     menu: @Composable () -> Unit,
 ) {
     val c = Q.c
-    val bar = c.bar
     val pathScroll = rememberScrollState()
     LaunchedEffect(crumbs.size, crumbs.lastOrNull()?.label) { pathScroll.animateScrollTo(pathScroll.maxValue) }
-    Column(Modifier.fillMaxWidth().background(bar)) {
+    // Faint blush-to-light-blue tint across the bar, Craft's pink and blue.
+    val barBrush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+        listOf(if (c.dark) c.page else c.blush.copy(alpha = 0.7f), if (c.dark) c.page else c.skyWash.copy(alpha = 0.7f)))
+    Column(Modifier.fillMaxWidth().background(c.page).background(barBrush)) {
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,

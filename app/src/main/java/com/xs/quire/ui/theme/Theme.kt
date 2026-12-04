@@ -43,10 +43,10 @@ private val Light = QColors(
     secondary = Color(0xFF8E9099),
     tertiary = Color(0xFFC3C5CC),
     separator = Color(0xFFE9EAEF),
-    // Craft's brand blue: a slightly violet "velvet" blue.
-    accent = Color(0xFF3555FF),
-    accentSoft = Color(0xFFEEF1FF),
-    callout = Color(0xFFF3F4F8),
+    // A lighter, softer take on Craft's violet-blue, so the app feels airy rather than bold.
+    accent = Color(0xFF5B78FF),
+    accentSoft = Color(0xFFEEF2FF),
+    callout = Color(0xFFF5F3FF),
     code = Color(0xFFF4F5F8),
     warning = Color(0xFFE5872B),
     highlight = Color(0xFFFFF0A8),
@@ -61,8 +61,8 @@ private val Dark = QColors(
     secondary = Color(0xFF9A9CA6),
     tertiary = Color(0xFF555761),
     separator = Color(0xFF2C2D33),
-    accent = Color(0xFF7088FF),
-    accentSoft = Color(0xFF222A4D),
+    accent = Color(0xFF8197FF),
+    accentSoft = Color(0xFF242B4F),
     callout = Color(0xFF24252B),
     code = Color(0xFF22232A),
     warning = Color(0xFFF0A050),
@@ -74,7 +74,23 @@ val LocalQ = staticCompositionLocalOf { Light }
 /** Lavender-blue fill for a chosen option (Craft's selected style button). */
 val QColors.chosen: Color get() = if (dark) Color(0xFF2E3866) else Color(0xFFD9E0FF)
 /** Light grey-blue toolbar background. */
-val QColors.bar: Color get() = if (dark) page else Color(0xFFFBFCFF)
+val QColors.bar: Color get() = if (dark) page else Color(0xFFFCFCFF)
+
+/** Craft's soft pink ("Chablis", #FFF1F2) and a deeper velvet rose for small accents. */
+val QColors.blush: Color get() = if (dark) Color(0xFF2B1F27) else Color(0xFFFFF1F2)
+val QColors.rose: Color get() = if (dark) Color(0xFFE79AB3) else Color(0xFFE48AA8)
+val QColors.lavender: Color get() = if (dark) Color(0xFF211F35) else Color(0xFFF3F1FF)
+val QColors.skyWash: Color get() = if (dark) Color(0xFF1A2135) else Color(0xFFEEF3FF)
+
+/** Background wash for library screens: blush pink at the top, through lavender, to light blue. */
+val QColors.wash: androidx.compose.ui.graphics.Brush
+    get() = androidx.compose.ui.graphics.Brush.verticalGradient(
+        0f to blush, 0.28f to lavender, 0.6f to skyWash, 1f to grouped,
+    )
+
+/** Pink-to-blue gradient for the main "new" button and the document bar's edge. */
+val QColors.velvet: androidx.compose.ui.graphics.Brush
+    get() = androidx.compose.ui.graphics.Brush.linearGradient(listOf(rose, accent))
 val LocalSerif = staticCompositionLocalOf { false }
 /** Document text size multiplier from Settings (Small 0.9 / Default 1 / Large 1.12). */
 val LocalTextScale = staticCompositionLocalOf { 1f }

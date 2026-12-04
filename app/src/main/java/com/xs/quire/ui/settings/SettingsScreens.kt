@@ -64,6 +64,7 @@ import com.xs.quire.ui.common.agoText
 import com.xs.quire.ui.doc.BlockRow
 import com.xs.quire.ui.home.LibraryViewModel
 import com.xs.quire.ui.theme.Q
+import com.xs.quire.ui.theme.wash
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,7 +84,7 @@ fun SetupScreen() {
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(
-        Modifier.fillMaxSize().background(c.grouped).statusBarsPadding().imePadding().verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().background(c.wash).statusBarsPadding().imePadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -175,7 +176,7 @@ fun SettingsScreen(vm: LibraryViewModel, look: com.xs.quire.ui.Appearance, onBac
     val last by vm.lastSync.collectAsState()
     var confirm by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().background(c.grouped)) {
+    Column(Modifier.fillMaxSize().background(c.wash)) {
         TopBar("Home", onBack)
         LazyColumn(contentPadding = PaddingValues(bottom = 80.dp)) {
             item { LargeTitle("Settings") }
@@ -258,7 +259,7 @@ private fun appVersion(app: QuireApp): String =
 fun BackupsScreen(vm: LibraryViewModel, docId: String?, onBack: () -> Unit, onOpen: (Long) -> Unit) {
     val c = Q.c
     val list by (if (docId == null) vm.repo.dao.allBackupsFlow() else vm.repo.dao.backupsFlow(docId)).collectAsState(initial = emptyList())
-    Column(Modifier.fillMaxSize().background(c.grouped)) {
+    Column(Modifier.fillMaxSize().background(c.wash)) {
         TopBar("Back", onBack)
         LazyColumn(contentPadding = PaddingValues(bottom = 80.dp)) {
             item { LargeTitle("Backups") }
