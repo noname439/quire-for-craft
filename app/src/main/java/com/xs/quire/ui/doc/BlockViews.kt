@@ -276,7 +276,7 @@ private fun TextBlock(
             val fr = remember { FocusRequester() }
             BasicTextField(
                 value = vm.field,
-                onValueChange = vm::onFieldChange,
+                onValueChange = { v -> vm.onFieldChange(n.id, v) },
                 textStyle = style,
                 cursorBrush = SolidColor(c.accent),
                 visualTransformation = remember(renderer) { MarkdownVisualTransformation(renderer) },

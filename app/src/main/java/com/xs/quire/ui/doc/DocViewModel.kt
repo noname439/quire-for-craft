@@ -466,7 +466,13 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
 
     fun focusedNode(): Node? = focusedId?.let { root?.find(it) }
 
-    fun onFieldChange(input: TextFieldValue) {
+    /**
+     * Text typed into the block [blockId]. The keyboard can still send a late update from a block
+     * that just lost the cursor (for example right after Enter split it). Those are ignored, or
+     * they would land in the new block and copy the old text into it.
+     */
+    fun onFieldChange(blockId: String, input: TextFieldValue) {
+        if (blockId != focusedId) return
         val n = focusedNode() ?: return
         var v = input
         if (!v.text.startsWith(ZWSP)) {
@@ -623,7 +629,7 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
             newText = t.substring(0, s) + open + t.substring(s, e) + close + t.substring(e)
             sel = if (s == e) TextRange(s + open.length) else TextRange(s + open.length, e + open.length)
         }
-        onFieldChange(TextFieldValue(newText, sel))
+        onFieldChange(n.id, TextFieldValue(newText, sel))
         if (focusedNode() == n) field = TextFieldValue(field.text, sel)
     }
 
