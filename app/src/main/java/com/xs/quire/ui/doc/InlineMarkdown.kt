@@ -18,8 +18,8 @@ import com.xs.quire.ui.theme.highlightColor
 
 /**
  * Renders Craft's inline markdown (bold, italic, strikethrough, code, links, highlights).
- * In [raw] mode the markers stay in the text, dimmed, so the output has exactly the same
- * characters as the input; that is what the editor shows while typing.
+ * In [raw] mode the markers stay in the text, dimmed and tagged with [MARKER_TAG], so the output
+ * has exactly the same characters as the input. The editor uses that to hide the markers.
  */
 class InlineRenderer(
     private val q: QColors,
@@ -30,6 +30,7 @@ class InlineRenderer(
     private val tagRe = Regex("^</?[a-zA-Z][^>\\n]*>")
 
     private val marker = SpanStyle(color = q.tertiary)
+    private val emptyPairs = listOf("****", "~~~~", "====", "____", "``")
 
     fun render(md: String, raw: Boolean): AnnotatedString = buildAnnotatedString { emit(this, md, raw) }
 
@@ -37,7 +38,9 @@ class InlineRenderer(
         var i = 0
         val plain = StringBuilder()
         fun flush() { if (plain.isNotEmpty()) { b.append(plain.toString()); plain.clear() } }
-        fun mark(text: String) { if (raw) { flush(); b.pushStyle(marker); b.append(text); b.pop() } }
+        fun mark(text: String) {
+            if (raw) { flush(); b.pushStyle(marker); b.pushStringAnnotation(MARKER_TAG, ""); b.append(text); b.pop(); b.pop() }
+        }
         fun wrapped(open: String, close: String, style: SpanStyle, nested: Boolean = true): Boolean {
             if (!s.startsWith(open, i)) return false
             val end = s.indexOf(close, i + open.length)
@@ -59,6 +62,11 @@ class InlineRenderer(
                 ch == '\\' && i + 1 < s.length -> {
                     if (raw) { mark("\\") }
                     plain.append(s[i + 1]); i += 2; continue
+                }
+                // An empty pair, as left by the B/S buttons with nothing selected: hide it too.
+                raw && emptyPairs.any { s.startsWith(it, i) } -> {
+                    val p = emptyPairs.first { s.startsWith(it, i) }
+                    mark(p); i += p.length; continue
                 }
                 ch == '*' && wrapped("**", "**", SpanStyle(fontWeight = FontWeight.Bold)) -> continue
                 ch == '_' && s.startsWith("__", i) && wrapped("__", "__", SpanStyle(fontWeight = FontWeight.Bold)) -> continue
@@ -108,12 +116,67 @@ class InlineRenderer(
     }
 }
 
-/** Editor view: markdown markers stay visible but faded. Falls back to plain text if anything is off. */
+const val MARKER_TAG = "md-marker"
+
+/**
+ * Editor view, like Craft: markdown markers (**, ~~, ==, `, link syntax) are hidden and only the
+ * formatting shows. The text being edited still holds the markers; the offset mapping moves the
+ * cursor over them, so a tap or a drag never lands between two marker characters.
+ * Falls back to showing the markers if anything is off.
+ */
 class MarkdownVisualTransformation(private val r: InlineRenderer) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val styled = runCatching { r.render(text.text, raw = true) }.getOrNull()
-        val out = if (styled != null && styled.text == text.text) styled else text
-        return TransformedText(out, OffsetMapping.Identity)
+    override fun filter(text: AnnotatedString): TransformedText =
+        runCatching { hideMarkers(text.text) }.getOrNull() ?: TransformedText(text, OffsetMapping.Identity)
+
+    private fun hideMarkers(src: String): TransformedText? {
+        val styled = r.render(src, raw = true)
+        if (styled.text != src) return null
+        val hidden = BooleanArray(src.length)
+        styled.getStringAnnotations(MARKER_TAG, 0, src.length).forEach { a ->
+            for (k in a.start until a.end) hidden[k] = true
+        }
+        if (hidden.none { it }) return TransformedText(styled, OffsetMapping.Identity)
+        return TransformedText(stripHidden(styled, hidden), HiddenOffsetMapping(hidden))
+    }
+}
+
+/** [styled] without the characters marked in [hidden], keeping the styles of the rest. */
+internal fun stripHidden(styled: AnnotatedString, hidden: BooleanArray): AnnotatedString {
+    val b = AnnotatedString.Builder()
+    var i = 0
+    while (i < hidden.size) {
+        if (hidden[i]) { i++; continue }
+        var j = i
+        while (j < hidden.size && !hidden[j]) j++
+        b.append(styled.subSequence(i, j))
+        i = j
+    }
+    return b.toAnnotatedString()
+}
+
+/**
+ * Maps between the text with markers (original) and without (shown). A shown position maps to the
+ * spot right after the previous visible character, so typing at the end of a bold word stays bold
+ * and typing in front of one stays plain, the way Craft behaves.
+ */
+internal class HiddenOffsetMapping(hidden: BooleanArray) : OffsetMapping {
+    private val o2t = IntArray(hidden.size + 1)
+    private val visible: IntArray // original index of each shown character
+
+    init {
+        var count = 0
+        for (k in hidden.indices) { o2t[k] = count; if (!hidden[k]) count++ }
+        o2t[hidden.size] = count
+        visible = IntArray(count)
+        var v = 0
+        for (k in hidden.indices) if (!hidden[k]) visible[v++] = k
+    }
+
+    override fun originalToTransformed(offset: Int): Int = o2t[offset.coerceIn(0, o2t.size - 1)]
+
+    override fun transformedToOriginal(offset: Int): Int {
+        val t = offset.coerceIn(0, visible.size)
+        return if (t == 0) 0 else visible[t - 1] + 1
     }
 }
 

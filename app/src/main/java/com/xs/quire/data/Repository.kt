@@ -134,8 +134,8 @@ class Repository(private val ctx: Context, val db: QuireDb, val prefs: Prefs) {
             BackupEntity(docId = docId, title = CraftMd.parse(root).body.ifBlank { "Untitled" },
                 createdAt = System.currentTimeMillis(), reason = reason, fileName = name)
         )
-        // Keep the 20 newest backups per document.
-        dao.backups(docId).drop(20).forEach { old ->
+        // Keep the 30 newest backups per document.
+        dao.backups(docId).drop(30).forEach { old ->
             File(backupDir, old.fileName).delete(); dao.deleteBackup(old.id)
         }
     }
