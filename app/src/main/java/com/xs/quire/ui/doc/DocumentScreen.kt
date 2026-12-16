@@ -72,6 +72,9 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatStrikethrough
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Title
+import androidx.compose.material.icons.outlined.CropSquare
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Warning
@@ -268,6 +271,17 @@ private fun PageView(
     var imageChooser by remember { mutableStateOf(false) }
     fun askImage(anchor: Node?) { imageAnchor = anchor; imageChooser = true }
     var confirmBulkDelete by remember { mutableStateOf(false) }
+    // Craft's "+": the add-block panel over the keyboard, or the chooser for a long-pressed block.
+    var addPanel by remember { mutableStateOf(false) }
+    var addBelow by remember { mutableStateOf<Node?>(null) }
+    fun addBlock(after: Node?, kind: String) {
+        addPanel = false; addBelow = null
+        when (kind) {
+            "page" -> { val id = vm.insertSubPage(page, after); page.find(id)?.let(onOpenPage) }
+            "image" -> askImage(after)
+            else -> vm.insertBlockAfter(page, after, kind)
+        }
+    }
 
     val blocks = page.children.toList()
     // Number consecutive numbered items per indent level, as Craft does.
@@ -383,10 +397,12 @@ private fun PageView(
 
             if (vm.focusedId != null) {
                 if (styleSheet) StylePanel(vm, targets = { listOfNotNull(vm.focusedNode()) }, onClose = { styleSheet = false }, floating = false)
+                if (addPanel) AddBlockPanel(onPick = { kind -> addBlock(vm.focusedNode(), kind) }, onClose = { addPanel = false })
                 EditorBar(
+                    onAdd = { styleSheet = false; addPanel = !addPanel },
                     canUndo = vm.canUndo, canRedo = vm.canRedo,
                     onUndo = { vm.undo() }, onRedo = { vm.redo() },
-                    onStyle = { styleSheet = !styleSheet },
+                    onStyle = { addPanel = false; styleSheet = !styleSheet },
                     onIndent = { vm.indentFocused(1) },
                     onOutdent = { vm.indentFocused(-1) },
                     onBullet = { vm.focusedNode()?.let { vm.setList(it, if (it.listStyle == "bullet") null else "bullet") } },
@@ -403,7 +419,7 @@ private fun PageView(
             }
         }
 
-        LaunchedEffect(vm.focusedId) { if (vm.focusedId == null) styleSheet = false }
+        LaunchedEffect(vm.focusedId) { if (vm.focusedId == null) { styleSheet = false; addPanel = false } }
         if (vm.selecting) {
             val sel = vm.selectedIn(page)
             val txt = sel.filter { it.isEditableText }
@@ -491,12 +507,36 @@ private fun PageView(
                 blockMenu = null
                 if (n.isPage || n.children.isNotEmpty() || n.type == "image") confirmDelete = n else vm.delete(n)
             },
+            onAddBlock = { blockMenu = null; addBelow = n },
             onAddPage = { blockMenu = null; val id = vm.insertSubPage(page, n); page.find(id)?.let(onOpenPage) },
             onAddImage = { blockMenu = null; askImage(n) },
             onCopy = { blockMenu = null; copyText(ctx, CraftMd.plainBlock(n)) },
             onOpen = if (n.isPage) ({ blockMenu = null; onOpenPage(n) }) else null,
             editable = n.isEditableText,
             onEdit = { blockMenu = null; if (n.type == "text") vm.focus(n) },
+        )
+    }
+
+    addBelow?.let { n ->
+        AlertDialog(
+            onDismissRequest = { addBelow = null },
+            title = { Text("Add block below", fontSize = 17.sp) },
+            text = {
+                Column {
+                    addBlockKinds.forEach { k ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { addBlock(n, k.kind) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(k.icon, null, tint = c.text, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(14.dp))
+                            Text(k.label, color = c.text, fontSize = 17.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { addBelow = null }) { Text("Close") } },
         )
     }
 
@@ -966,6 +1006,7 @@ private fun Banner(text: String, a: Pair<String, () -> Unit>, b: Pair<String, ()
 /** Craft's keyboard bar: style, indent, lists, inline formats, image, sub-page. */
 @Composable
 private fun EditorBar(
+    onAdd: () -> Unit,
     canUndo: Boolean,
     canRedo: Boolean,
     onUndo: () -> Unit,
@@ -985,6 +1026,12 @@ private fun EditorBar(
         HorizontalDivider(color = c.separator, thickness = 0.5.dp)
         Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                // Craft's "+": add a block under this line.
+                IconButton(onClick = onAdd) {
+                    Box(Modifier.size(28.dp).clip(CircleShape).background(c.text), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Add, "Add block below", tint = c.page, modifier = Modifier.size(20.dp))
+                    }
+                }
                 IconButton(onClick = onUndo, enabled = canUndo) {
                     Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (canUndo) c.text else c.tertiary, modifier = Modifier.size(22.dp))
                 }
@@ -1115,7 +1162,7 @@ private fun Chip(label: String, selected: Boolean, size: Int, bold: Boolean = fa
 
 @Composable
 private fun BlockMenu(
-    n: Node, onDismiss: () -> Unit, onDelete: () -> Unit, onAddPage: () -> Unit, onAddImage: () -> Unit,
+    n: Node, onDismiss: () -> Unit, onDelete: () -> Unit, onAddBlock: () -> Unit, onAddPage: () -> Unit, onAddImage: () -> Unit,
     onCopy: () -> Unit, onOpen: (() -> Unit)?, editable: Boolean, onEdit: () -> Unit,
 ) {
     AlertDialog(
@@ -1125,6 +1172,7 @@ private fun BlockMenu(
             Column {
                 if (onOpen != null) MenuLine("Open", onOpen)
                 if (editable && n.type == "text") MenuLine("Edit", onEdit)
+                MenuLine("Add block below…", onAddBlock)
                 MenuLine("Add sub-page below", onAddPage)
                 MenuLine("Add image below", onAddImage)
                 MenuLine("Copy text", onCopy)
@@ -1133,6 +1181,50 @@ private fun BlockMenu(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+/** What Craft's "+" can add under a line. */
+private class AddKind(val kind: String, val label: String, val icon: ImageVector)
+
+private val addBlockKinds = listOf(
+    AddKind("text", "Text", Icons.Outlined.TextFields),
+    AddKind("heading", "Heading", Icons.Filled.Title),
+    AddKind("task", "To-do", Icons.Outlined.CheckBoxOutlineBlank),
+    AddKind("bullet", "Bullet list", Icons.AutoMirrored.Filled.FormatListBulleted),
+    AddKind("numbered", "Numbered list", Icons.Filled.FormatListNumbered),
+    AddKind("quote", "Focus", Icons.Filled.FormatQuote),
+    AddKind("callout", "Block", Icons.Outlined.CropSquare),
+    AddKind("page", "Sub-page", Icons.AutoMirrored.Outlined.NoteAdd),
+    AddKind("image", "Image", Icons.Outlined.Image),
+)
+
+/** The add-block panel over the keyboard: one tap adds that kind of block under the current line. */
+@Composable
+private fun AddBlockPanel(onPick: (String) -> Unit, onClose: () -> Unit) {
+    val c = Q.c
+    val panelBg = if (c.dark) Color(0xFF242428) else Color.White
+    Column(
+        Modifier.fillMaxWidth().background(c.grouped).padding(horizontal = 8.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp)).background(panelBg).padding(horizontal = 6.dp, vertical = 6.dp)
+    ) {
+        Box(Modifier.fillMaxWidth().height(16.dp).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(width = 34.dp, height = 4.dp).clip(CircleShape).background(c.tertiary))
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            addBlockKinds.forEach { k ->
+                Column(
+                    Modifier.width(72.dp).clip(RoundedCornerShape(12.dp)).clickable { onPick(k.kind) }.padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(c.chosen), contentAlignment = Alignment.Center) {
+                        Icon(k.icon, null, tint = c.text, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(k.label, color = c.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
 }
 
 @Composable

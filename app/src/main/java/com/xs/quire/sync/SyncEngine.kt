@@ -326,6 +326,11 @@ class SyncEngine(private val repo: Repository) {
             repo.treeLock.withLock {
                 // An edit may have started while we were downloading; never overwrite it.
                 if (dao.ops(d.id).isEmpty()) {
+                    // Keep the phone's copy before Craft's newer version replaces it, so an
+                    // unwanted change that came in by auto-sync can be restored from Backups.
+                    if (d.baseModifiedAt != null) repo.loadTree(d.id)?.let { old ->
+                        if (old.toJson() != tree.toJson()) repo.saveBackup(d.id, old, "before-pull")
+                    }
                     repo.saveTree(d.id, tree) { it.copy(baseModifiedAt = d.serverModifiedAt, hasLocalEdits = false, syncError = null) }
                     repo.externalUpdates.tryEmit(d.id)
                 }

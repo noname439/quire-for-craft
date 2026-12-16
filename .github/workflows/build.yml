@@ -3,6 +3,7 @@ name: Quire build
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -29,8 +30,9 @@ jobs:
           set -o pipefail
           gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
 
+      # Pull requests only check that the app builds; releases come from main.
       - name: Publish release
-        if: steps.build.outcome == 'success'
+        if: steps.build.outcome == 'success' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -40,7 +42,7 @@ jobs:
           gh release create "quire-$N" "Quire-$N.apk" --title "Quire build $N" --notes-file notes.txt --target "${{ github.sha }}"
 
       - name: Report build status
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         run: |
           {
             echo "run=${{ github.run_number }} sha=${{ github.sha }} result=${{ steps.build.outcome }}"

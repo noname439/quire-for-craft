@@ -10,7 +10,11 @@ It talks to Craft only through Craft's public API (an API connection created in 
 - Edits text offline: Title/Subtitle/Heading/Strong/Body/Caption, bullet, numbered and to-do lists,
   indent (→) and outdent (←), focus (quote) and block (callout) decorations, bold, italic,
   strikethrough, highlight, code, sub-pages, and photos (library or camera).
-- Sends edits to Craft when online; pulls changes from Craft every hour and on pull-to-refresh.
+- Sends edits to Craft a few seconds after typing stops. With *Sync automatically* on (Settings, default),
+  it also syncs when the app opens, every 2 minutes while it is open, and every 15 minutes in the background.
+- Editing hides markdown markers (`**`, `~~`, `==`, links) and shows the formatting, as Craft does.
+- The **+** on the keyboard bar (or *Add block below…* on a long press) adds a text, heading, to-do, list,
+  focus, block, sub-page or image line right under the current one.
 - Two-pane layout on an unfolded Fold or tablet.
 
 Tables, collections and whiteboards are shown read-only (tables) or as placeholders.
@@ -22,7 +26,8 @@ Tables, collections and whiteboards are shown read-only (tables) or as placehold
 2. **Changes only.** Each edit is sent block by block. A whole document is never re-uploaded.
 3. **Backup before writing.** Before sending edits to a document, Craft's current version is
    downloaded and saved on the phone (Settings → Backups). Any backup can be copied as text or
-   restored as a *new* document.
+   restored as a *new* document. When sync brings a newer version from Craft, the phone's previous copy is
+   saved too.
 4. **Conflict stop.** If the document changed in Craft since the phone last downloaded it, nothing is
    sent. Both versions are saved, and the document shows "Keep my edits" / "Use Craft's version".
 5. Rejected edits stop that document's sync and are kept until the user retries or discards them.

@@ -49,6 +49,13 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("textScale", 1f)
         set(v) { sp.edit().putFloat("textScale", v).apply() }
 
+    /** Sync with Craft on its own: on opening the app, every few minutes while open, and in the background. */
+    private val _autoSync = MutableStateFlow(sp.getBoolean("autoSync", true))
+    val autoSyncFlow: StateFlow<Boolean> = _autoSync
+    var autoSync: Boolean
+        get() = _autoSync.value
+        set(v) { sp.edit().putBoolean("autoSync", v).apply(); _autoSync.value = v }
+
     var serifFont: Boolean
         get() = sp.getBoolean("serif", false)
         set(v) { sp.edit().putBoolean("serif", v).apply() }

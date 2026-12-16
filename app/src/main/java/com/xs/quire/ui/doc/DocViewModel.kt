@@ -622,9 +622,17 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         val t = v.text
         val newText: String
         val sel: TextRange
-        if (s >= open.length + 1 && t.startsWith(open, s - open.length) && t.startsWith(close, e)) {
-            newText = t.substring(0, s - open.length) + t.substring(s, e) + t.substring(e + close.length)
-            sel = TextRange(s - open.length, e - open.length)
+        // The markers are hidden in the editor, so the selection may sit just inside or just
+        // outside them. Look for an existing wrap in either place before adding a new one.
+        val wrap = listOf(s - open.length, s).flatMap { a -> listOf(e, e - close.length).map { z -> a to z } }
+            .firstOrNull { (a, z) -> a >= 1 && a + open.length <= z && z + close.length <= t.length &&
+                t.startsWith(open, a) && t.startsWith(close, z) &&
+                // "*" must not match half of "**".
+                !(open == "*" && (t.startsWith("**", a) || t.getOrNull(a - 1) == '*')) }
+        if (wrap != null) {
+            val (a, z) = wrap
+            newText = t.substring(0, a) + t.substring(a + open.length, z) + t.substring(z + close.length)
+            sel = TextRange(a, z - open.length)
         } else {
             newText = t.substring(0, s) + open + t.substring(s, e) + close + t.substring(e)
             sel = if (s == e) TextRange(s + open.length) else TextRange(s + open.length, e + open.length)
@@ -658,6 +666,32 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
         val n = Node(Node.newTempId(), buildJsonObject { put("type", "text"); put("markdown", "") })
         page.children.add(n)
         insertRecorded(n)
+        focus(n, 0)
+        version++
+    }
+
+    /**
+     * Craft's "+" (add block): a new line of the given [kind] right under [after], at the same
+     * indent, with the cursor in it. [kind] is one of text, heading, task, bullet, numbered,
+     * quote, callout. Without [after] the block goes at the end of [page].
+     */
+    fun insertBlockAfter(page: Node, after: Node?, kind: String) {
+        checkpoint()
+        val n = Node(Node.newTempId(), buildJsonObject { put("type", "text") })
+        when (kind) {
+            "heading" -> n.setStr("textStyle", "h3")
+            "task" -> { n.setStr("listStyle", "task"); n.set("taskInfo", buildJsonObject { put("state", "todo") }) }
+            "bullet", "numbered" -> n.setStr("listStyle", kind)
+            "quote", "callout" -> n.set("decorations", JsonArray(listOf(JsonPrimitive(kind))))
+        }
+        val indent = after?.indent ?: 0
+        if (indent > 0) n.set("indentationLevel", JsonPrimitive(indent))
+        n.setStr("markdown", CraftMd.build(n, ""))
+        val parent = after?.let { root?.parentOf(it.id) } ?: page
+        val idx = after?.let { a -> parent.children.indexOfFirst { it.id == a.id } } ?: (parent.children.size - 1)
+        parent.children.add(idx + 1, n)
+        insertRecorded(n)
+        focusedId = null
         focus(n, 0)
         version++
     }

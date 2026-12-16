@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -125,7 +126,7 @@ fun SetupScreen() {
                                 app.prefs.spaceName = (space?.get("name") as? JsonPrimitive)?.contentOrNull
                                 app.prefs.apiBase = base
                                 SyncWorker.schedulePeriodic(app)
-                                app.syncInBackground()
+                                if (app.prefs.autoSync) app.startAutoSync() else app.syncInBackground()
                             } catch (e: Exception) {
                                 error = "Couldn't reach Craft with that link: ${e.message ?: e.javaClass.simpleName}"
                             } finally {
@@ -175,6 +176,7 @@ fun SettingsScreen(vm: LibraryViewModel, look: com.xs.quire.ui.Appearance, onBac
     val pending by vm.pendingEdits.collectAsState()
     val last by vm.lastSync.collectAsState()
     var confirm by remember { mutableStateOf(false) }
+    val autoSync by app.prefs.autoSyncFlow.collectAsState()
 
     Column(Modifier.fillMaxSize().background(c.wash)) {
         TopBar("Home", onBack)
@@ -188,8 +190,22 @@ fun SettingsScreen(vm: LibraryViewModel, look: com.xs.quire.ui.Appearance, onBac
                         if (sync.running) sync.message else "Sync now", icon = Icons.Outlined.CloudSync,
                         subtitle = "Last synced ${agoText(last)}" + (if (pending > 0) " · $pending edits waiting" else "") +
                             (sync.lastError?.let { " · $it" } ?: ""),
-                        chevron = false, showDivider = false,
+                        chevron = false,
                     ) { vm.syncNow() }
+                    GroupRow("Sync automatically", icon = Icons.Outlined.Sync, chevron = false, showDivider = false,
+                        subtitle = if (autoSync) "On open, every 2 minutes while open, and every 15 minutes in the background"
+                            else "Only when you pull to refresh or tap Sync now (and hourly in the background)",
+                        trailingContent = {
+                            Switch(autoSync, onCheckedChange = { on ->
+                                app.prefs.autoSync = on
+                                SyncWorker.schedulePeriodic(app)
+                                if (on) app.startAutoSync() else app.stopAutoSync()
+                            })
+                        }) {
+                        app.prefs.autoSync = !autoSync
+                        SyncWorker.schedulePeriodic(app)
+                        if (!autoSync) app.startAutoSync() else app.stopAutoSync()
+                    }
                 }
             }
             item { SectionHeader("Reading") }
@@ -216,7 +232,7 @@ fun SettingsScreen(vm: LibraryViewModel, look: com.xs.quire.ui.Appearance, onBac
             item { SectionHeader("Safety") }
             item {
                 Group {
-                    GroupRow("Backups", icon = Icons.Outlined.Backup, subtitle = "Versions saved before every change Quire sends", showDivider = false, onClick = onBackups)
+                    GroupRow("Backups", icon = Icons.Outlined.Backup, subtitle = "Versions saved before every change Quire sends or receives", showDivider = false, onClick = onBackups)
                 }
             }
             item { SectionHeader("Account") }
@@ -245,7 +261,7 @@ fun SettingsScreen(vm: LibraryViewModel, look: com.xs.quire.ui.Appearance, onBac
         confirmButton = {
             TextButton(onClick = {
                 confirm = false
-                scope.launch { SyncWorker.cancelAll(app); app.repo.clearAll() }
+                scope.launch { app.stopAutoSync(); SyncWorker.cancelAll(app); app.repo.clearAll() }
             }) { Text("Erase", color = Color(0xFFE5484D)) }
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
@@ -288,6 +304,7 @@ private fun reasonText(b: BackupEntity) = when (b.reason) {
     "conflict-server" -> "Craft's version when edits clashed"
     "conflict-local" -> "Your version when edits clashed"
     "discarded-local" -> "Your version before discarding edits"
+    "before-pull" -> "This phone's copy before a newer version came from Craft"
     else -> b.reason
 }
 

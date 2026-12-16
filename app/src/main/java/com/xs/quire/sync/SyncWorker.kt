@@ -25,11 +25,14 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     companion object {
         private val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
+        /** Background sync every 15 minutes (Android's shortest interval), or hourly with auto-sync off. */
         fun schedulePeriodic(ctx: Context) {
-            val req = PeriodicWorkRequestBuilder<SyncWorker>(1, TimeUnit.HOURS)
+            val auto = (ctx.applicationContext as QuireApp).prefs.autoSync
+            val req = PeriodicWorkRequestBuilder<SyncWorker>(if (auto) 15L else 60L, TimeUnit.MINUTES)
                 .setConstraints(online)
                 .build()
-            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("quire-periodic", ExistingPeriodicWorkPolicy.KEEP, req)
+            // UPDATE: phones that already have the old hourly job switch to the new interval.
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("quire-periodic", ExistingPeriodicWorkPolicy.UPDATE, req)
         }
 
         /** Sends edits a few seconds after the user stops typing, as soon as there's a network. */
