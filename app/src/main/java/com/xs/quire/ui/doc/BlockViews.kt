@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -38,6 +39,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -375,9 +379,8 @@ fun PageThumb(n: Node, vm: DocViewModel?, width: Int = 30, height: Int = 40) {
                 val indent = (ch.indent * 3).dp
                 when {
                     ch.type == "image" -> {
-                        val local = vm?.mediaFor(ch.url)
-                        AsyncImage(model = local ?: ch.url, contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(1.5.dp)))
+                        CraftImage(ch.url, vm, ContentScale.Crop,
+                            Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(1.5.dp)))
                         used += 3
                     }
                     ch.type == "table" -> {
@@ -442,17 +445,61 @@ private fun CardBlock(n: Node, onOpenPage: (Node) -> Unit, onLongPress: (Node) -
 @Composable
 @androidx.compose.runtime.NonRestartableComposable
 private fun ImageBlock(n: Node, vm: DocViewModel?, onImage: (String) -> Unit, onLongPress: (Node) -> Unit) {
-    val local = vm?.mediaFor(n.url)
-    val model: Any? = local ?: n.url
-    AsyncImage(
-        model = model,
-        contentDescription = n.str("altText"),
-        contentScale = ContentScale.FillWidth,
+    val url = n.url
+    CraftImage(
+        url = url, vm = vm, contentScale = ContentScale.FillWidth, showError = true,
+        description = n.str("altText"),
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp))
             .background(Q.c.code).heightIn(min = 60.dp)
-            .combinedClickable(onClick = { n.url?.let { onImage((local?.let { "file://" + it.absolutePath }) ?: it) } },
+            .combinedClickable(onClick = { url?.let { u -> onImage(vm?.mediaFor(u)?.let { "file://" + it.absolutePath } ?: u) } },
                 onLongClick = { onLongPress(n) }),
     )
+}
+
+/**
+ * An image from Craft: the copy saved on the phone if there is one, else the web address.
+ * If the saved copy can't be read it is thrown away and the web address is tried. If that fails
+ * too, [showError] puts the reason in the box, and a tap on "Retry" tries again.
+ */
+@Composable
+fun CraftImage(
+    url: String?, vm: DocViewModel?, contentScale: ContentScale, modifier: Modifier,
+    showError: Boolean = false, description: String? = null,
+) {
+    val local = remember(url) { vm?.mediaFor(url) }
+    var remote by remember(url) { mutableStateOf(local == null) }
+    var error by remember(url) { mutableStateOf<String?>(null) }
+    var attempt by remember(url) { mutableStateOf(0) }
+    val model: Any? = if (!remote && local != null) local else url
+    Box(modifier, contentAlignment = Alignment.Center) {
+        androidx.compose.runtime.key(attempt, remote) {
+            AsyncImage(
+                model = model,
+                contentDescription = description,
+                contentScale = contentScale,
+                modifier = if (contentScale == ContentScale.FillWidth) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
+                onSuccess = { error = null },
+                onError = { st ->
+                    if (!remote) {
+                        runCatching { local?.delete() }
+                        remote = true
+                    } else {
+                        error = st.result.throwable.message ?: st.result.throwable.javaClass.simpleName
+                    }
+                },
+            )
+        }
+        if (showError) when {
+            url == null -> Text("Image has no address", color = Q.c.tertiary, fontSize = 13.sp)
+            error != null -> Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Image couldn't load", color = Q.c.secondary, fontSize = 14.sp)
+                Text(error!!.take(120), color = Q.c.tertiary, fontSize = 11.sp, maxLines = 2)
+                Text("Retry", color = Q.c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp))
+                        .clickable { error = null; attempt++ }.padding(horizontal = 10.dp, vertical = 4.dp))
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

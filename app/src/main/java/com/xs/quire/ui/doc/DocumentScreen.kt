@@ -431,6 +431,8 @@ private fun PageView(
                 bullets = all { it.listStyle == "bullet" },
                 numbers = all { it.listStyle == "numbered" },
                 canOutdent = txt.any { it.indent > 0 },
+                // Adds under the last selected line, then leaves selection mode.
+                onAddContent = sel.lastOrNull()?.let { last -> { vm.clearSelection(); addBelow = last } },
                 onGroup = { vm.groupSelected(page) },
                 onUngroup = { sub -> vm.ungroup(page, sub) },
                 onTodo = { vm.listNodes(vm.selectedIn(page), "task") },
@@ -676,6 +678,7 @@ private fun SelectToolbar(
     bullets: Boolean,
     numbers: Boolean,
     canOutdent: Boolean,
+    onAddContent: (() -> Unit)?,
     onGroup: () -> Unit,
     onUngroup: (Node) -> Unit,
     onTodo: () -> Unit,
@@ -696,6 +699,8 @@ private fun SelectToolbar(
             .horizontalScroll(rememberScrollState()).padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        // Craft's "+ Content": add a block under the selected line. First, as in Craft.
+        if (onAddContent != null) Tile(null, Icons.Filled.Add, "+ Content", blue, onClick = onAddContent)
         if (singlePage != null) Tile(null, Icons.Outlined.FilterNone, "Ungroup", Color(0xFF16A394)) { onUngroup(singlePage) }
         else Tile(null, Icons.Outlined.FilterNone, "Group", Color(0xFF16A394), onClick = onGroup)
         Tile(null, Icons.AutoMirrored.Filled.FormatListBulleted, "Bullets", blue, active = bullets, onClick = onBullets)
@@ -869,9 +874,8 @@ private fun DocSheet(
                         Row(Modifier.fillMaxWidth().clickable { onGoTo(e.pageId, e.node.id) }.padding(vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             if (e.node.type == "image") {
-                                AsyncImage(model = vm.mediaFor(e.node.url) ?: e.node.url, contentDescription = null,
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                    modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(c.code))
+                                CraftImage(e.node.url, vm, androidx.compose.ui.layout.ContentScale.Crop,
+                                    Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(c.code))
                             } else {
                                 Box(Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(c.code), contentAlignment = Alignment.Center) {
                                     Icon(Icons.Outlined.AttachFile, null, tint = c.accent)

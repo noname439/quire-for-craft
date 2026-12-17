@@ -32,7 +32,9 @@ class Node(
     val listStyle: String? get() = str("listStyle")?.takeIf { it != "none" }
     val indent: Int get() = (fields["indentationLevel"] as? JsonPrimitive)?.intOrNull ?: 0
     val markdown: String get() = str("markdown") ?: ""
-    val url: String? get() = str("url")
+    /** The block's link. For an image, taken from its markdown (![..](url)) if the url field is missing. */
+    val url: String? get() = str("url")?.takeIf { it.isNotBlank() }
+        ?: if (type == "image") IMAGE_MD.find(markdown)?.groupValues?.get(1)?.takeIf { it.isNotBlank() } else null
     val decorations: List<String>
         get() = (fields["decorations"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
     val isCallout get() = "callout" in decorations
@@ -90,6 +92,7 @@ class Node(
 
     companion object {
         const val TEMP_PREFIX = "tmp-"
+        private val IMAGE_MD = Regex("!\\[[^\\]]*]\\(([^)\\s]+)\\)")
 
         fun fromJson(o: JsonObject): Node {
             val id = (o["id"] as? JsonPrimitive)?.contentOrNull ?: newTempId()
