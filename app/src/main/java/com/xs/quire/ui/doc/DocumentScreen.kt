@@ -431,8 +431,13 @@ private fun PageView(
                 bullets = all { it.listStyle == "bullet" },
                 numbers = all { it.listStyle == "numbered" },
                 canOutdent = txt.any { it.indent > 0 },
-                // Adds under the last selected line, then leaves selection mode.
-                onAddContent = sel.lastOrNull()?.let { last -> { vm.clearSelection(); addBelow = last } },
+                // Craft's "+ Content": the selected line becomes a sub-page and opens, ready to type in it.
+                onAddContent = sel.singleOrNull()?.takeIf { it.type == "text" || it.isPage }?.let { one ->
+                    {
+                        vm.clearSelection()
+                        vm.addContentInside(one)?.let { (pg, line) -> onOpenPage(pg); vm.focus(line, 0) }
+                    }
+                },
                 onGroup = { vm.groupSelected(page) },
                 onUngroup = { sub -> vm.ungroup(page, sub) },
                 onTodo = { vm.listNodes(vm.selectedIn(page), "task") },
@@ -699,7 +704,7 @@ private fun SelectToolbar(
             .horizontalScroll(rememberScrollState()).padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Craft's "+ Content": add a block under the selected line. First, as in Craft.
+        // Craft's "+ Content": add content inside the selected line. First, as in Craft.
         if (onAddContent != null) Tile(null, Icons.Filled.Add, "+ Content", blue, onClick = onAddContent)
         if (singlePage != null) Tile(null, Icons.Outlined.FilterNone, "Ungroup", Color(0xFF16A394)) { onUngroup(singlePage) }
         else Tile(null, Icons.Outlined.FilterNone, "Group", Color(0xFF16A394), onClick = onGroup)

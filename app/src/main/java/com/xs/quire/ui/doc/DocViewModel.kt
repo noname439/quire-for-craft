@@ -816,6 +816,36 @@ class DocViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** "Page": turns text blocks into sub-pages titled with their text (re-created in Craft). */
+    /**
+     * Craft's "+ Content" on a selected block: adds content *inside* it. A text line becomes a
+     * sub-page titled with its text (as in Craft); then an empty line inside it gets the cursor.
+     * Returns the page to open and the line to focus once it is open, or null if [n] can't hold content.
+     */
+    fun addContentInside(n: Node): Pair<Node, Node>? {
+        val page: Node = when {
+            n.isPage -> n
+            n.type == "text" -> {
+                val parent = root?.parentOf(n.id) ?: return null
+                val idx = parent.children.indexOfFirst { it.id == n.id }
+                toPages(listOf(n))
+                parent.children.getOrNull(idx)?.takeIf { it.isPage } ?: return null
+            }
+            else -> return null
+        }
+        clearFocus()
+        val last = page.children.lastOrNull()
+        val line = if (last != null && last.type == "text" && CraftMd.parse(last).body.isEmpty() && last.listStyle == null) last
+        else {
+            checkpoint()
+            Node(Node.newTempId(), buildJsonObject { put("type", "text"); put("markdown", "") }).also {
+                page.children.add(it)
+                insertRecorded(it)
+            }
+        }
+        version++
+        return page to line
+    }
+
     fun toPages(nodes: List<Node>) {
         val t = nodes.filter { it.type == "text" }
         if (t.isEmpty()) return
